@@ -1,0 +1,138 @@
+import enigma.cipher.packet
+
+pub const width: usize = 16
+const bits: u64 = 26
+const bound: u64 = (1 << bits) - 1
+const clamp: [u64; 5] = [0x3ffffff, 0x3ffff03, 0x3ffc0ff, 0x3f03fff, 0x00fffff]
+
+pub struct State {
+    key: [u64; 5]
+    value: [u64; 5]
+    pad: [u32; 4]
+    valid: bool
+}
+
+fn limb(data: &[u8], index: usize) -> u64 {
+    const offset = index * 3
+    const shift = (index * 2).as<u64>()
+    (packet.load(data, offset).into<u64>() >> shift) & bound
+}
+
+fn product(value: &[u64], key: &[u64], index: usize) -> u64 {
+    const split = index + 1
+    let sum: u64 = 0
+    for part in 0..split {
+        sum += value[part] * key[index - part]
+    }
+    for part in split..key.len() {
+        sum += value[part] * key[index + key.len() - part] * 5
+    }
+    sum
+}
+
+fn reduce(value: &var [u64]) {
+    let carry: u64 = 0
+    for index in 0..value.len() {
+        const word = value[index] + carry
+        value[index] = word & bound
+        carry = word >> bits
+    }
+    value[0] += carry * 5
+}
+
+fn canonical(value: [u64; 5]) -> [u64; 5] {
+    let clean = value
+    reduce(&var clean)
+    reduce(&var clean)
+    let candidate: [u64; 5] = [0; 5]
+    let carry: u64 = 5
+    for index in 0..clean.len() {
+        const word = clean[index] + carry
+        candidate[index] = word & bound
+        carry = word >> bits
+    }
+    const gate = 0 - carry
+    const keep = 0 - (carry ^ 1)
+    for index in 0..clean.len() {
+        clean[index] = (candidate[index] & gate) | (clean[index] & keep)
+    }
+    clean
+}
+
+fn word(value: &[u64], index: usize) -> u64 {
+    const offset = index * 32
+    const slot = offset / bits.as<usize>()
+    const shift = (offset % bits.as<usize>()).as<u64>()
+    const joined = (value[slot] >> shift) | (value[slot + 1] << (bits - shift))
+    joined & 0xffffffff
+}
+
+State : Self {
+    pub fn start(raw: &[u8]) -> State {
+        let key: [u64; 5] = [0; 5]
+        let pad: [u32; 4] = [0; 4]
+        const value: [u64; 5] = [0; 5]
+        early raw.len() != 2 * width => State { key, value, pad, valid: false }
+        for index in 0..key.len() {
+            key[index] = limb(raw, index) & clamp[index]
+        }
+        for index in 0..pad.len() {
+            pad[index] = packet.load(raw, width + index * 4)
+        }
+        State { key, value, pad, valid: true }
+    }
+    fn block(self: &var Self, data: &[u8], high: u64) {
+        for index in 0..self.value.len() {
+            self.value[index] += limb(data, index)
+        }
+        self.value[4] += high << (128 - 4 * bits)
+        let next: [u64; 5] = [0; 5]
+        for index in 0..next.len() {
+            next[index] = product(&self.value, &self.key, index)
+        }
+        reduce(&var next)
+        for index in 0..next.len() {
+            self.value[index] = next[index]
+        }
+    }
+    fn tail(self: &var Self, data: &[u8], padded: bool) {
+        let block: [u8; 16] = [0; 16]
+        for index in 0..data.len() {
+            block[index] = data[index]
+        }
+        early padded => self.block(&block, 1)
+        block[data.len()] = 1
+        self.block(&block, 0)
+    }
+    fn feed(self: &var Self, data: &[u8], padded: bool) {
+        const full = data.len() / width * width
+        for index in 0..full / width {
+            const offset = index * width
+            self.block(&data[offset..offset + width], 1)
+        }
+        early full == data.len()
+        self.tail(&data[full..], padded)
+    }
+    pub fn padded(self: &var Self, data: &[u8]) {
+        self.feed(data, true)
+    }
+    pub fn finish(self: &Self, output: &var [u8]) -> bool {
+        early !self.valid || output.len() != width => false
+        const value = canonical(self.value)
+        let carry: u64 = 0
+        for index in 0..self.pad.len() {
+            const sum = word(&value, index) + self.pad[index].into<u64>() + carry
+            const offset = index * 4
+            packet.store(sum, &var output[offset..offset + 4])
+            carry = sum >> 32
+        }
+        true
+    }
+}
+
+pub fn sign(key: &[u8], data: &[u8], output: &var [u8]) -> bool {
+    early key.len() != 2 * width || output.len() != width => false
+    let state = State.start(key)
+    state.feed(data, false)
+    state.finish(output)
+}

@@ -1,0 +1,54 @@
+import enigma.mask
+
+pub view Input {
+    pub key: &[u8]
+    pub nonce: &[u8]
+    pub aad: &[u8]
+}
+
+Input : Copy {}
+
+pub view Text {
+    pub data: &[u8]
+    pub gate: u8
+}
+
+Text : Copy {}
+
+pub fn wipe(output: &var [u8]) -> bool {
+    for index in 0..output.len() {
+        output[index] = 0
+    }
+    false
+}
+
+pub fn copy(data: &[u8], output: &var [u8]) {
+    for index in 0..output.len() {
+        output[index] = data[index]
+    }
+}
+
+pub fn gate(expect: &[u8], code: &[u8]) -> u8 {
+    early code.len() != expect.len() => 0
+    let diff: u8 = 0
+    for index in 0..expect.len() {
+        diff = diff | (expect[index] ^ code[index])
+    }
+    mask.mask(mask.zero(diff))
+}
+
+pub fn load(data: &[u8], offset: usize) -> u32 {
+    let word: u32 = 0
+    for index in 0..4 {
+        const shift = (index * 8).as<u32>()
+        word = word | (data[offset + index].into<u32>() << shift)
+    }
+    word
+}
+
+pub fn store(word: u64, output: &var [u8]) {
+    for index in 0..output.len() {
+        const shift = (index * 8).as<u64>()
+        output[index] = (word >> shift).as<u8>()
+    }
+}

@@ -1,0 +1,146 @@
+import enigma.cipher.packet
+import enigma.mask
+
+pub const width: usize = 16
+const modulus: u8 = 0x1b
+const bias: u8 = 0x63
+
+pub struct Key {
+    words: [u32; 60]
+    rounds: usize
+}
+
+fn double(byte: u8) -> u8 {
+    (byte << 1) ^ (modulus & mask.mask(byte >> 7))
+}
+
+fn product(left: u8, right: u8) -> u8 {
+    let value: u8 = 0
+    let factor = left
+    for index in 0..8 {
+        const bit = (right >> index.as<u8>()) & 1
+        value = value ^ (factor & mask.mask(bit))
+        factor = double(factor)
+    }
+    value
+}
+
+fn rotate(byte: u8, bits: u8) -> u8 {
+    (byte << bits) | (byte >> (8 - bits))
+}
+
+fn substitute(byte: u8) -> u8 {
+    const square = product(byte, byte)
+    const cube = product(square, byte)
+    const twice = product(cube, cube)
+    const base = product(twice, twice)
+    let power = product(base, cube)
+    power = product(power, power)
+    power = product(power, power)
+    power = product(power, power)
+    power = product(power, power)
+    const almost = product(power, base)
+    const value = product(almost, square)
+    value ^ rotate(value, 1) ^ rotate(value, 2) ^ rotate(value, 3) ^ rotate(value, 4) ^ bias
+}
+
+fn transform(word: u32) -> u32 {
+    let value: u32 = 0
+    for index in 0..4 {
+        const shift = (index * 8).as<u32>()
+        const byte = substitute((word >> shift).as<u8>())
+        value = value | (byte.into<u32>() << shift)
+    }
+    value
+}
+
+fn shift(state: &[u8]) -> [u8; 16] {
+    let next: [u8; 16] = [0; 16]
+    for index in 0..width {
+        const row = index % 4
+        const source = (index + row * 4) % width
+        next[index] = substitute(state[source])
+    }
+    next
+}
+
+fn mix(state: &var [u8], offset: usize) {
+    let column: [u8; 4] = [0; 4]
+    let parity: u8 = 0
+    for index in 0..column.len() {
+        const byte = state[offset + index]
+        column[index] = byte
+        parity = parity ^ byte
+    }
+    for index in 0..column.len() {
+        const byte = column[index]
+        const next = column[(index + 1) % column.len()]
+        state[offset + index] = byte ^ parity ^ double(byte ^ next)
+    }
+}
+
+fn change(prior: u32, slot: usize, columns: usize, round: u8) -> u32 {
+    early slot == 0 => transform((prior >> 8) | (prior << 24)) ^ round.into<u32>()
+    early columns == 8 && slot == 4 => transform(prior)
+    prior
+}
+
+fn advance(round: u8, slot: usize) -> u8 {
+    early slot != 0 => round
+    double(round)
+}
+
+fn expand(raw: &[u8], rounds: usize) -> [u32; 60] {
+    let words: [u32; 60] = [0; 60]
+    const columns = raw.len() / 4
+    let round: u8 = 1
+    for index in 0..columns {
+        words[index] = packet.load(raw, index * 4)
+    }
+    for index in columns..4 * (rounds + 1) {
+        const prior = words[index - 1]
+        const slot = index % columns
+        words[index] = words[index - columns] ^ change(prior, slot, columns, round)
+        round = advance(round, slot)
+    }
+    words
+}
+
+Key : Self {
+    pub fn start(raw: &[u8]) -> Key {
+        early raw.len() == 16 => Key { words: expand(raw, 10), rounds: 10 }
+        early raw.len() == 32 => Key { words: expand(raw, 14), rounds: 14 }
+        Key { words: [0; 60], rounds: 0 }
+    }
+    pub fn ready(self: &Self) -> bool {
+        self.rounds != 0
+    }
+    fn blend(self: &Self, state: &var [u8], round: usize) {
+        for index in 0..width {
+            const word = self.words[4 * round + index / 4]
+            const shift = (index % 4 * 8).as<u32>()
+            state[index] = state[index] ^ (word >> shift).as<u8>()
+        }
+    }
+    pub fn block(self: &Self, data: &[u8], output: &var [u8]) -> bool {
+        early !self.ready() || data.len() != width || output.len() != width => false
+        let state: [u8; 16] = [0; 16]
+        for index in 0..width {
+            state[index] = data[index]
+        }
+        self.blend(&var state, 0)
+        for round in 1..self.rounds {
+            state = shift(&state)
+            for column in 0..4 {
+                mix(&var state, column * 4)
+            }
+            self.blend(&var state, round)
+        }
+        state = shift(&state)
+        self.blend(&var state, self.rounds)
+        for index in 0..width {
+            output[index] = state[index]
+        }
+        true
+    }
+}

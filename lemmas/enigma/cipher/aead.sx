@@ -1,0 +1,38 @@
+import enigma.cipher.{chacha, packet, poly}
+import enigma.mask
+
+const first: u32 = 1
+
+fn authenticate(stream: &chacha.Stream, aad: &[u8], data: &[u8]) -> [u8; 16] {
+    let block: [u8; 64] = [0; 64]
+    let code: [u8; 16] = [0; 16]
+    early !stream.block(0, &var block) => code
+    let state = poly.State.start(&block[..2 * poly.width])
+    let lengths: [u8; 16] = [0; 16]
+    packet.store(aad.len().into<u64>(), &var lengths[..8])
+    packet.store(data.len().into<u64>(), &var lengths[8..])
+    state.padded(aad)
+    state.padded(data)
+    state.padded(&lengths)
+    early !state.finish(&var code) => code
+    code
+}
+
+pub fn seal(data: &[u8], input: packet.Input, output: &var [u8], code: &var [u8]) -> bool {
+    early code.len() != poly.width => false
+    const stream = chacha.Stream.start(input.key, input.nonce)
+    early !stream.apply(first, data, output) => false
+    const expect = authenticate(&stream, input.aad, output)
+    packet.copy(&expect, code)
+    true
+}
+
+pub fn open(data: &[u8], input: packet.Input, code: &[u8], output: &var [u8]) -> bool {
+    early data.len() != output.len() || code.len() != poly.width || !chacha.fits(first, data.len()) => packet.wipe(output)
+    const stream = chacha.Stream.start(input.key, input.nonce)
+    early !stream.ready() => packet.wipe(output)
+    const expect = authenticate(&stream, input.aad, data)
+    const gate = packet.gate(&expect, code)
+    const written = stream.crypt(first, packet.Text { data, gate }, output)
+    written && mask.equal(&expect, code)
+}
