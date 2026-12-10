@@ -1,0 +1,145 @@
+import enigma.{digest, hash, mask}
+
+const inner: u8 = 0x36
+const outer: u8 = 0x5c
+
+pub view Message {
+    pub key: &[u8]
+    pub data: &[u8]
+}
+
+Message : Copy {}
+
+pub view Parts {
+    pub head: &[u8]
+    pub body: &[u8]
+    pub tail: &[u8]
+}
+
+Parts : Copy {}
+
+pub struct Short {
+    pad: [u8; 64]
+}
+
+pub struct Long {
+    pad: [u8; 128]
+}
+
+fn shrink(key: &[u8]) -> [u8; 64] {
+    let block: [u8; 64] = [0; 64]
+    const reduced = hash.digest(key)
+    for index in 0..hash.size {
+        block[index] = reduced[index]
+    }
+    block
+}
+
+fn narrow(key: &[u8]) -> [u8; 64] {
+    early key.len() > hash.block => shrink(key)
+    let block: [u8; 64] = [0; 64]
+    for index in 0..key.len() {
+        block[index] = key[index]
+    }
+    block
+}
+
+fn shorten(key: &[u8]) -> [u8; 128] {
+    let block: [u8; 128] = [0; 128]
+    const reduced = digest.digest(key)
+    for index in 0..digest.size {
+        block[index] = reduced[index]
+    }
+    block
+}
+
+fn wide(key: &[u8]) -> [u8; 128] {
+    early key.len() > digest.block => shorten(key)
+    let block: [u8; 128] = [0; 128]
+    for index in 0..key.len() {
+        block[index] = key[index]
+    }
+    block
+}
+
+Short : Self {
+    pub fn start(key: &[u8]) -> Short {
+        Short { pad: narrow(key) }
+    }
+    pub fn parts(self: &Self, parts: Parts) -> [u8; 32] {
+        let lower: [u8; 64] = [0; 64]
+        let upper: [u8; 64] = [0; 64]
+        for index in 0..hash.block {
+            lower[index] = self.pad[index] ^ inner
+            upper[index] = self.pad[index] ^ outer
+        }
+        let inside = hash.Hash.start()
+        inside.update(&lower)
+        inside.update(parts.head)
+        inside.update(parts.body)
+        inside.update(parts.tail)
+        const sum = inside.finish()
+        let outside = hash.Hash.start()
+        outside.update(&upper)
+        outside.update(&sum)
+        outside.finish()
+    }
+    pub fn sign(self: &Self, data: &[u8]) -> [u8; 32] {
+        const empty: [u8; 0] = []
+        self.parts(Parts { head: data, body: &empty, tail: &empty })
+    }
+    pub fn verify(self: &Self, parts: Parts, code: &[u8]) -> bool {
+        const expect = self.parts(parts)
+        mask.equal(&expect, code)
+    }
+    pub fn check(message: Message, code: &[u8]) -> bool {
+        const expect = short(message.key, message.data)
+        mask.equal(&expect, code)
+    }
+}
+
+Long : Self {
+    pub fn start(key: &[u8]) -> Long {
+        Long { pad: wide(key) }
+    }
+    pub fn parts(self: &Self, parts: Parts) -> [u8; 64] {
+        let lower: [u8; 128] = [0; 128]
+        let upper: [u8; 128] = [0; 128]
+        for index in 0..digest.block {
+            lower[index] = self.pad[index] ^ inner
+            upper[index] = self.pad[index] ^ outer
+        }
+        let inside = digest.Digest.start()
+        inside.update(&lower)
+        inside.update(parts.head)
+        inside.update(parts.body)
+        inside.update(parts.tail)
+        const sum = inside.finish()
+        let outside = digest.Digest.start()
+        outside.update(&upper)
+        outside.update(&sum)
+        outside.finish()
+    }
+    pub fn sign(self: &Self, data: &[u8]) -> [u8; 64] {
+        const empty: [u8; 0] = []
+        self.parts(Parts { head: data, body: &empty, tail: &empty })
+    }
+    pub fn verify(self: &Self, parts: Parts, code: &[u8]) -> bool {
+        const expect = self.parts(parts)
+        mask.equal(&expect, code)
+    }
+    pub fn check(message: Message, code: &[u8]) -> bool {
+        const expect = long(message.key, message.data)
+        mask.equal(&expect, code)
+    }
+}
+
+pub fn short(key: &[u8], data: &[u8]) -> [u8; 32] {
+    const state = Short.start(key)
+    state.sign(data)
+}
+
+pub fn long(key: &[u8], data: &[u8]) -> [u8; 64] {
+    const state = Long.start(key)
+    state.sign(data)
+}

@@ -1,0 +1,261 @@
+pub const size: usize = 64
+pub const block: usize = 128
+
+struct Group {
+    alpha: u64
+    beta: u64
+    gamma: u64
+    delta: u64
+}
+
+struct State {
+    head: Group
+    tail: Group
+}
+
+const seed: [u64; 8] = [
+    0x6a09e667f3bcc908,
+    0xbb67ae8584caa73b,
+    0x3c6ef372fe94f82b,
+    0xa54ff53a5f1d36f1,
+    0x510e527fade682d1,
+    0x9b05688c2b3e6c1f,
+    0x1f83d9abfb41bd6b,
+    0x5be0cd19137e2179,
+]
+
+const table: [u64; 80] = [
+    0x428a2f98d728ae22,
+    0x7137449123ef65cd,
+    0xb5c0fbcfec4d3b2f,
+    0xe9b5dba58189dbbc,
+    0x3956c25bf348b538,
+    0x59f111f1b605d019,
+    0x923f82a4af194f9b,
+    0xab1c5ed5da6d8118,
+    0xd807aa98a3030242,
+    0x12835b0145706fbe,
+    0x243185be4ee4b28c,
+    0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f,
+    0x80deb1fe3b1696b1,
+    0x9bdc06a725c71235,
+    0xc19bf174cf692694,
+    0xe49b69c19ef14ad2,
+    0xefbe4786384f25e3,
+    0x0fc19dc68b8cd5b5,
+    0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275,
+    0x4a7484aa6ea6e483,
+    0x5cb0a9dcbd41fbd4,
+    0x76f988da831153b5,
+    0x983e5152ee66dfab,
+    0xa831c66d2db43210,
+    0xb00327c898fb213f,
+    0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2,
+    0xd5a79147930aa725,
+    0x06ca6351e003826f,
+    0x142929670a0e6e70,
+    0x27b70a8546d22ffc,
+    0x2e1b21385c26c926,
+    0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df,
+    0x650a73548baf63de,
+    0x766a0abb3c77b2a8,
+    0x81c2c92e47edaee6,
+    0x92722c851482353b,
+    0xa2bfe8a14cf10364,
+    0xa81a664bbc423001,
+    0xc24b8b70d0f89791,
+    0xc76c51a30654be30,
+    0xd192e819d6ef5218,
+    0xd69906245565a910,
+    0xf40e35855771202a,
+    0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8,
+    0x1e376c085141ab53,
+    0x2748774cdf8eeb99,
+    0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63,
+    0x4ed8aa4ae3418acb,
+    0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc,
+    0x78a5636f43172f60,
+    0x84c87814a1f0ab72,
+    0x8cc702081a6439ec,
+    0x90befffa23631e28,
+    0xa4506cebde82bde9,
+    0xbef9a3f7b2c67915,
+    0xc67178f2e372532b,
+    0xca273eceea26619c,
+    0xd186b8c721c0c207,
+    0xeada7dd6cde0eb1e,
+    0xf57d4f7fee6ed178,
+    0x06f067aa72176fba,
+    0x0a637dc5a2c898a6,
+    0x113f9804bef90dae,
+    0x1b710b35131c471b,
+    0x28db77f523047d84,
+    0x32caab7b40c72493,
+    0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6,
+    0x597f299cfc657e2a,
+    0x5fcb6fab3ad6faec,
+    0x6c44198c4a475817,
+]
+
+pub struct Digest {
+    core: State
+    buffer: [u8; 128]
+    used: usize
+    low: u64
+    high: u64
+}
+
+fn rotate(word: u64, bits: u64) -> u64 {
+    (word >> bits) | (word << (64 - bits))
+}
+
+fn load(data: &[u8], offset: usize) -> u64 {
+    let value: u64 = 0
+    for step in 0..8 {
+        value = (value << 8) | data[offset + step].into<u64>()
+    }
+    value
+}
+
+fn store(word: u64, output: &var [u8], offset: usize) {
+    for step in 0..8 {
+        const shift = ((7 - step) * 8).as<u64>()
+        output[offset + step] = ((word >> shift) & 0xff).as<u8>()
+    }
+}
+
+fn schedule(words: &[u64], index: usize) -> u64 {
+    const oldest = index - 16
+    const prior = index - 15
+    const middle = index - 7
+    const near = index - 2
+    const left = rotate(words[prior], 1) ^ rotate(words[prior], 8) ^ (words[prior] >> 7)
+    const right = rotate(words[near], 19) ^ rotate(words[near], 61) ^ (words[near] >> 6)
+    words[oldest] + left + words[middle] + right
+}
+
+fn group(offset: usize) -> Group {
+    const one = offset
+    const two = offset + 1
+    const three = offset + 2
+    const four = offset + 3
+    Group {
+        alpha: seed[one],
+        beta: seed[two],
+        gamma: seed[three],
+        delta: seed[four],
+    }
+}
+
+Digest : Self {
+    pub fn start() -> Digest {
+        Digest {
+            core: State { head: group(0), tail: group(4) },
+            buffer: [0; 128],
+            used: 0,
+            low: 0,
+            high: 0,
+        }
+    }
+    fn advance(self: &var Self, count: usize) {
+        const bytes = count.into<u64>()
+        const bits = bytes << 3
+        const carry = bytes >> 61
+        const next = self.low + bits
+        const wrapped = next < self.low
+        self.high = self.high + carry
+        self.low = next
+        early !wrapped
+        self.high = self.high + 1
+    }
+    pub fn update(self: &var Self, data: &[u8]) {
+        self.advance(data.len())
+        for index in 0..data.len() {
+            self.buffer[self.used] = data[index]
+            self.used = self.used + 1
+            early self.used < block => continue
+            self.compress()
+            self.used = 0
+        }
+    }
+    fn flush(self: &var Self) {
+        early self.used <= 112
+        for index in self.used..block {
+            self.buffer[index] = 0
+        }
+        self.compress()
+        self.used = 0
+    }
+    pub fn finish(self: &var Self) -> [u8; 64] {
+        self.buffer[self.used] = 0x80
+        self.used = self.used + 1
+        self.flush()
+        for index in self.used..112 {
+            self.buffer[index] = 0
+        }
+        store(self.high, &var self.buffer, 112)
+        store(self.low, &var self.buffer, 120)
+        self.compress()
+        let result: [u8; 64] = [0; 64]
+        store(self.core.head.alpha, &var result, 0)
+        store(self.core.head.beta, &var result, 8)
+        store(self.core.head.gamma, &var result, 16)
+        store(self.core.head.delta, &var result, 24)
+        store(self.core.tail.alpha, &var result, 32)
+        store(self.core.tail.beta, &var result, 40)
+        store(self.core.tail.gamma, &var result, 48)
+        store(self.core.tail.delta, &var result, 56)
+        result
+    }
+    fn compress(self: &var Self) {
+        let words: [u64; 80] = [0; 80]
+        for index in 0..16 {
+            words[index] = load(&self.buffer, index * 8)
+        }
+        for index in 16..80 {
+            words[index] = schedule(&words, index)
+        }
+        let head = self.core.head
+        let tail = self.core.tail
+        for round in 0..80 {
+            const spin = rotate(tail.alpha, 14) ^ rotate(tail.alpha, 18) ^ rotate(tail.alpha, 41)
+            const choose = (tail.alpha & tail.beta) ^ ((tail.alpha ^ 0xffffffffffffffff) & tail.gamma)
+            const mixed = tail.delta + spin + choose + table[round] + words[round]
+            const twist = rotate(head.alpha, 28) ^ rotate(head.alpha, 34) ^ rotate(head.alpha, 39)
+            const major = (head.alpha & head.beta) ^ (head.alpha & head.gamma) ^ (head.beta & head.gamma)
+            const extra = twist + major
+            tail.delta = tail.gamma
+            tail.gamma = tail.beta
+            tail.beta = tail.alpha
+            tail.alpha = head.delta + mixed
+            head.delta = head.gamma
+            head.gamma = head.beta
+            head.beta = head.alpha
+            head.alpha = mixed + extra
+        }
+        self.core.head.alpha = self.core.head.alpha + head.alpha
+        self.core.head.beta = self.core.head.beta + head.beta
+        self.core.head.gamma = self.core.head.gamma + head.gamma
+        self.core.head.delta = self.core.head.delta + head.delta
+        self.core.tail.alpha = self.core.tail.alpha + tail.alpha
+        self.core.tail.beta = self.core.tail.beta + tail.beta
+        self.core.tail.gamma = self.core.tail.gamma + tail.gamma
+        self.core.tail.delta = self.core.tail.delta + tail.delta
+    }
+}
+
+pub fn digest(data: &[u8]) -> [u8; 64] {
+    let state = Digest.start()
+    state.update(data)
+    state.finish()
+}
