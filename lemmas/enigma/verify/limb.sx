@@ -1,0 +1,66 @@
+pub const capacity: usize = 128
+pub const width: usize = 32
+pub const octets: usize = width / 8
+pub const radix: u64 = 0x100000000
+pub const limit: u64 = radix - 1
+
+pub struct Number {
+    pub words: [u32; 128]
+}
+
+Number : Copy {}
+
+Number : Self {
+    pub fn from(word: u32) -> Number {
+        let words: [u32; 128] = [0; 128]
+        words[0] = word
+        Number { words }
+    }
+    pub fn load(bytes: &[u8]) -> Number {
+        let value = Number.from(0)
+        for index in 0..bytes.len() {
+            const byte = bytes[bytes.len() - 1 - index].into<u32>()
+            const shift = (index % octets * 8).as<u32>()
+            const slot = index / octets
+            value.words[slot] = value.words[slot] | (byte << shift)
+        }
+        value
+    }
+    pub fn store(self: &Self, output: &var [u8]) {
+        for index in 0..output.len() {
+            const shift = (index % octets * 8).as<u32>()
+            output[output.len() - 1 - index] = (self.words[index / octets] >> shift).as<u8>()
+        }
+    }
+    pub fn bit(self: &Self, index: usize) -> u32 {
+        (self.words[index / width] >> (index % width).as<u32>()) & 1
+    }
+    pub fn zero(self: &Self, count: usize) -> u32 {
+        let merged: u32 = 0
+        for index in 0..count {
+            merged = merged | self.words[index]
+        }
+        (((limit + merged.into<u64>()) >> width.into<u64>()) ^ 1).as<u32>()
+    }
+    pub fn select(self: &Self, other: &Number, flag: u32, count: usize) -> Number {
+        const mask = limit.as<u32>() * flag
+        let value = Number.from(0)
+        for index in 0..count {
+            value.words[index] = self.words[index] ^ ((self.words[index] ^ other.words[index]) & mask)
+        }
+        value
+    }
+    pub fn subtract(self: &Self, right: &Number, count: usize, output: &var Number) -> u32 {
+        let borrow: u64 = 0
+        for index in 0..count {
+            const word = radix + self.words[index].into<u64>() - right.words[index].into<u64>() - borrow
+            output.words[index] = word.as<u32>()
+            borrow = (word >> width.into<u64>()) ^ 1
+        }
+        borrow.as<u32>()
+    }
+    pub fn less(self: &Self, right: &Number, count: usize) -> bool {
+        let trial = Number.from(0)
+        self.subtract(right, count, &var trial) == 1
+    }
+}

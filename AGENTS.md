@@ -10,10 +10,11 @@
 
 Enigma（正式封域 / Standing Bailiwick，`Project #19 · Simplex · Wenzi / Enigma / Wangluo`）拥有面向纯 `.sx` 的现代密码原语与服务端证书公钥验签 Lemma `perish/enigma`。根 `simplex.toml`（`simplex.workspace/v1`）声明 `lemmas/enigma` 成员；外部单元测试规格归档于 `https://specs.enigma.perish.uk`，公开源码包与机械印章经 Wharf 受控发布至 `https://simplex.perish.uk/perish/enigma/<x.y.z>/<channel>/{source.tar, seal.toml}`，发行元数据归档于 `https://releases.enigma.perish.uk`。
 
-- **Mask & Digest**：恒定时间掩码与字节比较、摘要算法（`SHA-256`、`SHA-512`）、消息认证码（`HMAC`）与密钥派生（`HKDF`）。
-- **AEAD**：恒定时间认证加密与认证标签核验（`ChaCha20-Poly1305`、`AES-128-GCM`、`AES-256-GCM`），标签失配时零明文泄露拒绝。
-- **Curve**：现代椭圆曲线恒定时间密钥协商与数字签名（`X25519`、`Ed25519`），显式拒绝小阶点与扭曲点异常输入。
-- **Verify & Entropy**：面向传输层握手的公钥证书链签名核验（`ECDSA P-256`、`RSA-PSS`、`RSA PKCS#1 v1.5`）及对语言内建 `entropy` 宿主随机源的唯一薄封装模块。
+- `mask` 提供恒定时间掩码与等长字节比较。`hash` 和 `digest` 分别提供 SHA-256 和 SHA-512。`tag` 提供 HMAC，`derive` 提供 HKDF。
+- `cipher` 提供 ChaCha20-Poly1305、AES-128-GCM 和 AES-256-GCM。认证失败时拒绝并清零输出。
+- `curve` 提供 X25519 密钥协商和 Ed25519 签名与验签，并校验相应的异常点输入。
+- `verify` 提供传输层握手所需的 ECDSA P-256、RSA-PSS 和严格 DER RSA PKCS#1 v1.5 公钥验签。
+- `entropy` 是语言内建宿主随机源的唯一封装，向调用方转发填充结果或宿主错误。
 
 ## Invariants
 
@@ -31,6 +32,7 @@ Enigma（正式封域 / Standing Bailiwick，`Project #19 · Simplex · Wenzi / 
 
 ## Authorities
 
+- [README.md](README.md) 记录模块入口、数据编码及各路径的时序边界。
 - [plumb.toml](plumb.toml) 与 `simplex.toml`：仓库骨架席位声明、封域身份（`ns = "enigma"`）、Wharf 纯 Lemma 发布配置（`https://releases.enigma.perish.uk`）、外部规格源（`https://specs.enigma.perish.uk`）及 `simplex.workspace/v1` 成员清单。
 - `lemmas/enigma/simplex.toml`：`perish/enigma` 四元组 Lemma 清单（`simplex.lemma/v1`）。
 - 生态规划归于 [Project #19 (`Simplex · Wenzi / Enigma / Wangluo`)](https://github.com/orgs/PerishLab/projects/19)；边界变更、原语扩展与验收统一记录于 `PerishLab/enigma` GitHub Issues 与 pull requests。

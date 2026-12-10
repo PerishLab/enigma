@@ -13,6 +13,10 @@ note = "Workspace manifest for simplex.workspace/v1."
 name = [".gitattributes"]
 note = "Git attribute policy."
 
+[[layout.file]]
+name = ["README.md"]
+note = "Package overview, constant-time cryptography matrix, and usage guide for perish/enigma."
+
 [identity]
 ns = "enigma"
 
@@ -26,5 +30,5 @@ lemmas = ["enigma"]
 [release.specs]
 source = "https://specs.enigma.perish.uk"
 version = "v0.0.1"
-issue = 4
-generation = "ce7264eb1874057fdfe21f33ceb63b08e9eb7ee8f74c1ded2e90a98e0bcbb113"
+issue = 5
+generation = "183c3240c5c2777057e938846cd1270d51a89179f7e60ec6288e5d5f575956c7"

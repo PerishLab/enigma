@@ -1,0 +1,81 @@
+import enigma.{digest, hash, mask}
+import enigma.verify.modulus
+
+const narrow: [u8; 19] = [
+    0x30,
+    0x31,
+    0x30,
+    0x0d,
+    0x06,
+    0x09,
+    0x60,
+    0x86,
+    0x48,
+    0x01,
+    0x65,
+    0x03,
+    0x04,
+    0x02,
+    0x01,
+    0x05,
+    0x00,
+    0x04,
+    0x20,
+]
+
+const wide: [u8; 19] = [
+    0x30,
+    0x51,
+    0x30,
+    0x0d,
+    0x06,
+    0x09,
+    0x60,
+    0x86,
+    0x48,
+    0x01,
+    0x65,
+    0x03,
+    0x04,
+    0x02,
+    0x03,
+    0x05,
+    0x00,
+    0x04,
+    0x40,
+]
+
+const framing: usize = 3
+const padding: usize = 8
+
+fn equal(encoded: &[u8; 512], prefix: &[u8; 19], checksum: &[u8], length: usize) -> bool {
+    const suffix = prefix.len() + checksum.len()
+    early length < framing + padding + suffix => false
+    const separator = length - suffix - 1
+    let expected: [u8; 512] = [0; 512]
+    expected[1] = 1
+    for index in 2..separator {
+        expected[index] = 0xff
+    }
+    for index in 0..prefix.len() {
+        expected[separator + 1 + index] = prefix[index]
+    }
+    for index in 0..checksum.len() {
+        expected[length - checksum.len() + index] = checksum[index]
+    }
+    mask.equal(&encoded[..length], &expected[..length])
+}
+
+pub fn short(message: &[u8], signature: &[u8], key: modulus.Key) -> bool {
+    let encoded: [u8; 512] = [0; 512]
+    early modulus.recover(key, signature, &var encoded) == 0 => false
+    const checksum = hash.digest(message)
+    equal(&encoded, &narrow, &checksum, signature.len())
+}
+
+pub fn long(message: &[u8], signature: &[u8], key: modulus.Key) -> bool {
+    let encoded: [u8; 512] = [0; 512]
+    early modulus.recover(key, signature, &var encoded) == 0 => false
+    const checksum = digest.digest(message)
+    equal(&encoded, &wide, &checksum, signature.len())
+}

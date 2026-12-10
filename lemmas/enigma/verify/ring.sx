@@ -1,0 +1,112 @@
+import enigma.verify.limb
+
+pub struct Ring {
+    pub modulus: limb.Number
+    pub count: usize
+    factor: u32
+}
+
+fn factor(word: u32) -> u32 {
+    let root: u32 = 1
+    for _ in 0..5 {
+        const product = (word.into<u64>() * root.into<u64>()).as<u32>()
+        const bias = (limb.radix + 2 - product.into<u64>()).as<u32>()
+        root = (root.into<u64>() * bias.into<u64>()).as<u32>()
+    }
+    (limb.radix - root.into<u64>()).as<u32>()
+}
+
+Ring : Self {
+    pub fn from(modulus: limb.Number, count: usize) -> Ring {
+        const factor = factor(modulus.words[0])
+        Ring { modulus, count, factor }
+    }
+    pub fn reduce(self: &Self, value: &limb.Number, high: u32) -> limb.Number {
+        let trial = limb.Number.from(0)
+        const borrow = value.subtract(&self.modulus, self.count, &var trial)
+        value.select(&trial, high | (borrow ^ 1), self.count)
+    }
+    pub fn add(self: &Self, left: &limb.Number, right: &limb.Number) -> limb.Number {
+        let value = limb.Number.from(0)
+        let carry: u64 = 0
+        for index in 0..self.count {
+            const word = left.words[index].into<u64>() + right.words[index].into<u64>() + carry
+            value.words[index] = word.as<u32>()
+            carry = word >> limb.width.into<u64>()
+        }
+        self.reduce(&value, carry.as<u32>())
+    }
+    pub fn subtract(self: &Self, left: &limb.Number, right: &limb.Number) -> limb.Number {
+        let value = limb.Number.from(0)
+        const borrow = left.subtract(right, self.count, &var value)
+        const mask = limb.limit.as<u32>() * borrow
+        let carry: u64 = 0
+        for index in 0..self.count {
+            const word = value.words[index].into<u64>() + (self.modulus.words[index] & mask).into<u64>() + carry
+            value.words[index] = word.as<u32>()
+            carry = word >> limb.width.into<u64>()
+        }
+        value
+    }
+    fn accumulate(self: &Self, words: &var limb.Number, value: &limb.Number, factor: u32) -> u64 {
+        let carry: u64 = 0
+        for index in 0..self.count {
+            const word = words.words[index].into<u64>() + value.words[index].into<u64>() * factor.into<u64>() + carry
+            words.words[index] = word.as<u32>()
+            carry = word >> limb.width.into<u64>()
+        }
+        carry
+    }
+    fn advance(self: &Self, words: &var limb.Number, top: u64) -> u64 {
+        const factor = (words.words[0].into<u64>() * self.factor.into<u64>()).as<u32>()
+        const carry = self.accumulate(words, &self.modulus, factor)
+        for index in 1..self.count {
+            words.words[index - 1] = words.words[index]
+        }
+        const high = top + carry
+        words.words[self.count - 1] = high.as<u32>()
+        high >> limb.width.into<u64>()
+    }
+    pub fn multiply(self: &Self, left: &limb.Number, right: &limb.Number) -> limb.Number {
+        let value = limb.Number.from(0)
+        let top: u64 = 0
+        for index in 0..self.count {
+            top += self.accumulate(&var value, right, left.words[index])
+            top = self.advance(&var value, top)
+        }
+        self.reduce(&value, top.as<u32>())
+    }
+    pub fn square(self: &Self, value: &limb.Number) -> limb.Number {
+        self.multiply(value, value)
+    }
+    pub fn scale(self: &Self, value: &limb.Number) -> limb.Number {
+        let result = *value
+        for _ in 0..self.count * limb.width {
+            result = self.add(&result, &result)
+        }
+        result
+    }
+    pub fn decode(self: &Self, value: &limb.Number) -> limb.Number {
+        const one = limb.Number.from(1)
+        self.multiply(value, &one)
+    }
+    pub fn contains(self: &Self, value: &limb.Number) -> bool {
+        value.zero(self.count) == 0 && value.less(&self.modulus, self.count)
+    }
+    pub fn power(self: &Self, base: &limb.Number, exponent: &limb.Number, bits: usize) -> limb.Number {
+        const one = limb.Number.from(1)
+        let value = self.scale(&one)
+        for index in 0..bits {
+            const squared = self.square(&value)
+            const product = self.multiply(&squared, base)
+            value = squared.select(&product, exponent.bit(bits - 1 - index), self.count)
+        }
+        value
+    }
+    pub fn invert(self: &Self, value: &limb.Number) -> limb.Number {
+        let exponent = limb.Number.from(0)
+        const two = limb.Number.from(2)
+        self.modulus.subtract(&two, self.count, &var exponent)
+        self.power(value, &exponent, self.count * limb.width)
+    }
+}

@@ -1,0 +1,45 @@
+import enigma.verify.{limb, ring}
+
+const minimum: usize = 2048
+pub const capacity: usize = limb.capacity * limb.octets
+
+pub view Key {
+    pub modulus: &[u8]
+    pub exponent: &[u8]
+}
+
+Key : Copy {}
+
+fn bits(bytes: &[u8]) -> usize {
+    let leading: usize = 0
+    for index in 0..8 {
+        const shifted = bytes[0].into<u32>() >> index.as<u32>()
+        leading += ((shifted + 0xff) >> 8).as<usize>()
+    }
+    (bytes.len() - 1) * 8 + leading
+}
+
+fn valid(exponent: &[u8], length: usize) -> bool {
+    early exponent.len() == 0 || exponent.len() > length => false
+    early exponent[0] == 0 || (exponent[exponent.len() - 1] & 1) == 0 => false
+    exponent.len() > 1 || exponent[0] >= 3
+}
+
+pub fn recover(key: Key, signature: &[u8], output: &var [u8; 512]) -> usize {
+    const length = key.modulus.len()
+    early length < minimum / 8 || length > capacity || signature.len() != length => 0
+    early key.modulus[0] == 0 || (key.modulus[length - 1] & 1) == 0 => 0
+    const size = bits(key.modulus)
+    early size < minimum || !valid(key.exponent, length) => 0
+    const modulus = limb.Number.load(key.modulus)
+    const code = limb.Number.load(signature)
+    const exponent = limb.Number.load(key.exponent)
+    const count = (length + limb.octets - 1) / limb.octets
+    early !code.less(&modulus, count) || !exponent.less(&modulus, count) => 0
+    const ring = ring.Ring.from(modulus, count)
+    const scaled = ring.scale(&code)
+    const value = ring.power(&scaled, &exponent, bits(key.exponent))
+    const decoded = ring.decode(&value)
+    decoded.store(&var output[..length])
+    size
+}
