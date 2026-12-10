@@ -1,0 +1,174 @@
+import enigma.verify.{limb, ring}
+
+pub const count: usize = 8
+
+pub struct Coordinate {
+    words: [u32; 8]
+}
+
+Coordinate : Copy {}
+
+Coordinate : Self {
+    pub fn from(value: &limb.Number) -> Coordinate {
+        let words: [u32; 8] = [0; 8]
+        for index in 0..count {
+            words[index] = value.words[index]
+        }
+        Coordinate { words }
+    }
+    pub fn load(self: &Self) -> limb.Number {
+        let value = limb.Number.from(0)
+        for index in 0..count {
+            value.words[index] = self.words[index]
+        }
+        value
+    }
+    fn choose(self: &Self, other: &Coordinate, flag: u32) -> Coordinate {
+        const mask = limb.limit.as<u32>() * flag
+        let words: [u32; 8] = [0; 8]
+        for index in 0..count {
+            words[index] = self.words[index] ^ ((self.words[index] ^ other.words[index]) & mask)
+        }
+        Coordinate { words }
+    }
+}
+
+pub struct Point {
+    pub x: Coordinate
+    pub y: Coordinate
+    pub z: Coordinate
+}
+
+Point : Copy {}
+
+struct Offset {
+    x: Coordinate
+    y: Coordinate
+}
+
+fn twice(value: &limb.Number, ring: &ring.Ring) -> limb.Number {
+    ring.add(value, value)
+}
+
+fn quadruple(value: &limb.Number, ring: &ring.Ring) -> limb.Number {
+    const doubled = twice(value, ring)
+    twice(&doubled, ring)
+}
+
+Point : Self {
+    fn from(x: &limb.Number, y: &limb.Number, z: &limb.Number) -> Point {
+        Point { x: Coordinate.from(x), y: Coordinate.from(y), z: Coordinate.from(z) }
+    }
+    pub fn peer(x: &limb.Number, y: &limb.Number, ring: &ring.Ring) -> Point {
+        const one = limb.Number.from(1)
+        const z = ring.scale(&one)
+        Point.from(x, y, &z)
+    }
+    pub fn infinity() -> Point {
+        const zero = limb.Number.from(0)
+        Point.from(&zero, &zero, &zero)
+    }
+    fn choose(self: &Self, second: &Point, flag: u32) -> Point {
+        const x = self.x.choose(&second.x, flag)
+        const y = self.y.choose(&second.y, flag)
+        const z = self.z.choose(&second.z, flag)
+        Point { x, y, z }
+    }
+    fn factor(self: &Self, ring: &ring.Ring) -> limb.Number {
+        const x = self.x.load()
+        const z = self.z.load()
+        const delta = ring.square(&z)
+        const gap = ring.subtract(&x, &delta)
+        const total = ring.add(&x, &delta)
+        const rate = ring.multiply(&gap, &total)
+        const doubled = twice(&rate, ring)
+        ring.add(&doubled, &rate)
+    }
+    fn double(self: &Self, ring: &ring.Ring) -> Point {
+        const x = self.x.load()
+        const y = self.y.load()
+        const z = self.z.load()
+        const gamma = ring.square(&y)
+        const beta = ring.multiply(&x, &gamma)
+        const alpha = self.factor(ring)
+        const offset = quadruple(&beta, ring)
+        const squared = ring.square(&alpha)
+        const bias = twice(&offset, ring)
+        const first = ring.subtract(&squared, &bias)
+        const distance = ring.subtract(&offset, &first)
+        const product = ring.multiply(&alpha, &distance)
+        const fourth = ring.square(&gamma)
+        const quarter = quadruple(&fourth, ring)
+        const height = twice(&quarter, ring)
+        const second = ring.subtract(&product, &height)
+        const depth = ring.multiply(&y, &z)
+        const scale = twice(&depth, ring)
+        Point.from(&first, &second, &scale)
+    }
+    fn rate(self: &Self, peer: &Point, ring: &ring.Ring) -> Offset {
+        const x = self.x.load()
+        const y = self.y.load()
+        const z = self.z.load()
+        const other = peer.x.load()
+        const height = peer.y.load()
+        const squared = ring.square(&z)
+        const cubed = ring.multiply(&squared, &z)
+        const right = ring.multiply(&other, &squared)
+        const rise = ring.multiply(&height, &cubed)
+        const first = ring.subtract(&right, &x)
+        const second = ring.subtract(&rise, &y)
+        Offset { x: Coordinate.from(&first), y: Coordinate.from(&second) }
+    }
+    fn intersect(self: &Self, first: &limb.Number, second: &limb.Number, ring: &ring.Ring) -> Point {
+        const anchor = self.x.load()
+        const height = self.y.load()
+        const scale = self.z.load()
+        const square = ring.square(first)
+        const cube = ring.multiply(&square, first)
+        const offset = ring.multiply(&anchor, &square)
+        const rate = ring.square(second)
+        const delta = ring.subtract(&rate, &cube)
+        const doubled = twice(&offset, ring)
+        const x = ring.subtract(&delta, &doubled)
+        const distance = ring.subtract(&offset, &x)
+        const product = ring.multiply(second, &distance)
+        const drop = ring.multiply(&height, &cube)
+        const y = ring.subtract(&product, &drop)
+        const z = ring.multiply(&scale, first)
+        Point.from(&x, &y, &z)
+    }
+    fn add(self: &Self, peer: &Point, ring: &ring.Ring) -> Point {
+        const rise = self.rate(peer, ring)
+        const first = rise.x.load()
+        const second = rise.y.load()
+        const scale = self.z.load()
+        const candidate = self.intersect(&first, &second, ring)
+        const same = first.zero(count) & second.zero(count)
+        const factor = self.double(ring)
+        const chosen = candidate.choose(&factor, same)
+        chosen.choose(peer, scale.zero(count))
+    }
+    fn step(self: &Self, peer: &Point, flag: u32, ring: &ring.Ring) -> Point {
+        const sum = self.add(peer, ring)
+        self.choose(&sum, flag)
+    }
+}
+
+pub struct Term {
+    pub point: Point
+    pub scalar: Coordinate
+}
+
+pub fn sum(left: &Term, right: &Term, ring: &ring.Ring) -> Point {
+    const bits = ring.count * limb.width
+    const first = left.scalar.load()
+    const second = right.scalar.load()
+    let point = Point.infinity()
+    for index in 0..bits {
+        const offset = bits - index - 1
+        point = point.double(ring)
+        point = point.step(&left.point, first.bit(offset), ring)
+        point = point.step(&right.point, second.bit(offset), ring)
+    }
+    point
+}

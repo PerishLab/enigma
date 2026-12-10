@@ -1,0 +1,5 @@
+import entropy
+
+pub fn fill(target: &var [u8]) -> Result<usize, Fault> {
+    entropy.fill(target)
+}
