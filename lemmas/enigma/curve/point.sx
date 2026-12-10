@@ -1,0 +1,238 @@
+import enigma.curve.field
+import enigma.mask
+
+const twist: [u64; 16] = [
+    0x78a3,
+    0x1359,
+    0x4dca,
+    0x75eb,
+    0xd8ab,
+    0x4141,
+    0x0a4d,
+    0x0070,
+    0xe898,
+    0x7779,
+    0x4079,
+    0x8cc7,
+    0xfe73,
+    0x2b6f,
+    0x6cee,
+    0x5203,
+]
+
+const twice: [u64; 16] = [
+    0xf159,
+    0x26b2,
+    0x9b94,
+    0xebd6,
+    0xb156,
+    0x8283,
+    0x149a,
+    0x00e0,
+    0xd130,
+    0xeef3,
+    0x80f2,
+    0x198e,
+    0xfce7,
+    0x56df,
+    0xd9dc,
+    0x2406,
+]
+
+const quarter: [u64; 16] = [
+    0xa0b0,
+    0x4a0e,
+    0x1b27,
+    0xc4ee,
+    0xe478,
+    0xad2f,
+    0x1806,
+    0x2f43,
+    0xd7a7,
+    0x3dfb,
+    0x0099,
+    0x2b4d,
+    0xdf0b,
+    0x4fc1,
+    0x2480,
+    0x2b83,
+]
+
+const origin: [u64; 16] = [
+    0xd51a,
+    0x8f25,
+    0x2d60,
+    0xc956,
+    0xa7b2,
+    0x9525,
+    0xc760,
+    0x692c,
+    0xdc5c,
+    0xfdd6,
+    0xe231,
+    0xc0a4,
+    0x53fe,
+    0xcd6e,
+    0x36d3,
+    0x2169,
+]
+
+const height: [u64; 16] = [
+    0x6658,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+    0x6666,
+]
+
+pub struct Point {
+    alpha: field.Element
+    beta: field.Element
+    scale: field.Element
+    cross: field.Element
+}
+
+Point : Copy {}
+
+pub struct Check {
+    pub point: Point
+    pub valid: bool
+}
+
+Check : Copy {}
+
+fn adjust(base: field.Element, direct: bool) -> field.Element {
+    early direct => base
+    base.multiply(field.Element.raw(quarter))
+}
+
+Point : Self {
+    pub fn identity() -> Point {
+        Point {
+            alpha: field.Element.from(0),
+            beta: field.Element.from(1),
+            scale: field.Element.from(1),
+            cross: field.Element.from(0),
+        }
+    }
+    pub fn base() -> Point {
+        const alpha = field.Element.raw(origin)
+        const beta = field.Element.raw(height)
+        Point {
+            alpha,
+            beta,
+            scale: field.Element.from(1),
+            cross: alpha.multiply(beta),
+        }
+    }
+    pub fn select(self: &Self, other: Point, flag: u64) -> Point {
+        Point {
+            alpha: self.alpha.select(other.alpha, flag),
+            beta: self.beta.select(other.beta, flag),
+            scale: self.scale.select(other.scale, flag),
+            cross: self.cross.select(other.cross, flag),
+        }
+    }
+    pub fn add(self: &Self, other: Point) -> Point {
+        const left = self.beta.subtract(self.alpha).multiply(other.beta.subtract(other.alpha))
+        const right = self.beta.add(self.alpha).multiply(other.beta.add(other.alpha))
+        const bend = self.cross.multiply(field.Element.raw(twice)).multiply(other.cross)
+        const scaled = self.scale.add(self.scale).multiply(other.scale)
+        const delta = right.subtract(left)
+        const lower = scaled.subtract(bend)
+        const upper = scaled.add(bend)
+        const total = right.add(left)
+        Point {
+            alpha: delta.multiply(lower),
+            beta: upper.multiply(total),
+            scale: lower.multiply(upper),
+            cross: delta.multiply(total),
+        }
+    }
+    pub fn double(self: &Self) -> Point {
+        const first = self.alpha.square()
+        const second = self.beta.square()
+        const scaled = self.scale.square()
+        const pair = scaled.add(scaled)
+        const total = first.add(second)
+        const mixed = self.alpha.add(self.beta).square()
+        const delta = total.subtract(mixed)
+        const upper = first.subtract(second)
+        const lower = pair.add(upper)
+        Point {
+            alpha: delta.multiply(lower),
+            beta: upper.multiply(total),
+            scale: lower.multiply(upper),
+            cross: delta.multiply(total),
+        }
+    }
+    pub fn clear(self: &Self) -> Point {
+        self.double().double().double()
+    }
+    pub fn multiply(self: &Self, factor: &[u8; 32]) -> Point {
+        let total = Point.identity()
+        let current = *self
+        for index in 0..256 {
+            const shift = (index % 8).as<u8>()
+            const bit = ((factor[index / 8] >> shift) & 1).into<u64>()
+            const next = total.add(current)
+            total = total.select(next, bit)
+            current = current.double()
+        }
+        total
+    }
+    pub fn equal(self: &Self, other: Point) -> bool {
+        const left = self.alpha.multiply(other.scale)
+        const right = other.alpha.multiply(self.scale)
+        const upper = self.beta.multiply(other.scale)
+        const lower = other.beta.multiply(self.scale)
+        left.equal(right) && upper.equal(lower)
+    }
+    pub fn encode(self: &Self) -> [u8; 32] {
+        const unit = self.scale.invert()
+        const alpha = self.alpha.multiply(unit).encode()
+        let output = self.beta.multiply(unit).encode()
+        output[31] = output[31] | ((alpha[0] & 1) << 7)
+        output
+    }
+    pub fn decode(raw: &[u8]) -> Check {
+        const empty = Point.identity()
+        early !field.Element.canonical(raw) => Check { point: empty, valid: false }
+        const beta = field.Element.load(raw)
+        const sign = ((raw[31] >> 7) & 1).into<u64>()
+        const square = beta.square()
+        const upper = square.subtract(field.Element.from(1))
+        const lower = field.Element.raw(twist).multiply(square).add(field.Element.from(1))
+        const cube = lower.square().multiply(lower)
+        const seven = cube.square().multiply(lower)
+        const base = upper.multiply(cube).multiply(upper.multiply(seven).root())
+        const check = lower.multiply(base.square())
+        const direct = check.equal(upper)
+        const turned = check.equal(upper.negate())
+        early !direct && !turned => Check { point: empty, valid: false }
+        const root = adjust(base, direct)
+        const bytes = root.encode()
+        const zeros: [u8; 32] = [0; 32]
+        early mask.equal(&bytes, &zeros) && sign == 1 => Check { point: empty, valid: false }
+        const parity = (bytes[0] & 1).into<u64>()
+        const alpha = root.select(root.negate(), parity ^ sign)
+        const point = Point {
+            alpha,
+            beta,
+            scale: field.Element.from(1),
+            cross: alpha.multiply(beta),
+        }
+        Check { point, valid: true }
+    }
+}

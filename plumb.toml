@@ -26,5 +26,5 @@ lemmas = ["enigma"]
 [release.specs]
 source = "https://specs.enigma.perish.uk"
 version = "v0.0.1"
-issue = 3
-generation = "d64328948ac383e087de1246f69a295a7eb67cccab4cc3713daa6c2ede9cf2e3"
+issue = 4
+generation = "ce7264eb1874057fdfe21f33ceb63b08e9eb7ee8f74c1ded2e90a98e0bcbb113"

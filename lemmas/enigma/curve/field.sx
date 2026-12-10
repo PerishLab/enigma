@@ -1,0 +1,201 @@
+import enigma.mask
+
+const count: usize = 16
+const bits: u64 = 0xffff
+const low: u64 = 0x1ffb4
+const high: u64 = 0x1fffe
+const fold: u64 = 38
+const prime: u64 = 19
+
+pub struct Element {
+    limbs: [u64; 16]
+}
+
+Element : Copy {}
+
+struct Chain {
+    small: Element
+    power: Element
+}
+
+fn carry(limbs: &var [u64; 16]) {
+    let extra: u64 = 0
+    for index in 0..count {
+        const value = limbs[index] + extra
+        limbs[index] = value & bits
+        extra = value >> 16
+    }
+    limbs[0] += extra * fold
+}
+
+fn reduce(limbs: &var [u64; 16]) {
+    carry(limbs)
+    carry(limbs)
+}
+
+fn trim(limbs: &var [u64; 16]) -> u64 {
+    let extra: u64 = 0
+    for index in 0..15 {
+        const value = limbs[index] + extra
+        limbs[index] = value & bits
+        extra = value >> 16
+    }
+    const top = limbs[15] + extra
+    limbs[15] = top & 0x7fff
+    top >> 15
+}
+
+fn product(left: &[u64; 16], right: &[u64; 16], index: usize) -> u64 {
+    const split = index + 1
+    let sum: u64 = 0
+    for part in 0..split {
+        sum += left[part] * right[index - part]
+    }
+    for part in split..count {
+        sum += left[part] * right[index + count - part] * fold
+    }
+    sum
+}
+
+Element : Self {
+    pub fn from(value: u64) -> Element {
+        let limbs: [u64; 16] = [0; 16]
+        for index in 0..4 {
+            limbs[index] = (value >> (index * 16).as<u64>()) & bits
+        }
+        Element { limbs }
+    }
+    pub fn raw(limbs: [u64; 16]) -> Element {
+        Element { limbs }
+    }
+    pub fn load(data: &[u8]) -> Element {
+        let limbs: [u64; 16] = [0; 16]
+        for index in 0..count {
+            const offset = index * 2
+            limbs[index] = data[offset].into<u64>() | (data[offset + 1].into<u64>() << 8)
+        }
+        limbs[15] = limbs[15] & 0x7fff
+        Element { limbs }
+    }
+    pub fn canonical(data: &[u8]) -> bool {
+        early data.len() != 32 => false
+        let trial = Element.load(data).limbs
+        trial[0] += prime
+        trim(&var trial) == 0
+    }
+    pub fn add(self: &Self, other: Element) -> Element {
+        let limbs: [u64; 16] = [0; 16]
+        for index in 0..count {
+            limbs[index] = self.limbs[index] + other.limbs[index]
+        }
+        reduce(&var limbs)
+        Element { limbs }
+    }
+    pub fn subtract(self: &Self, other: Element) -> Element {
+        let limbs: [u64; 16] = [0; 16]
+        limbs[0] = self.limbs[0] + low - other.limbs[0]
+        for index in 1..count {
+            limbs[index] = self.limbs[index] + high - other.limbs[index]
+        }
+        reduce(&var limbs)
+        Element { limbs }
+    }
+    pub fn negate(self: &Self) -> Element {
+        Element.from(0).subtract(*self)
+    }
+    pub fn multiply(self: &Self, other: Element) -> Element {
+        let limbs: [u64; 16] = [0; 16]
+        for index in 0..count {
+            limbs[index] = product(&self.limbs, &other.limbs, index)
+        }
+        reduce(&var limbs)
+        Element { limbs }
+    }
+    pub fn square(self: &Self) -> Element {
+        self.multiply(*self)
+    }
+    fn repeat(self: &Self, times: usize) -> Element {
+        let value = *self
+        for _ in 0..times {
+            value = value.square()
+        }
+        value
+    }
+    fn chain(self: &Self) -> Chain {
+        const two = self.square()
+        const eight = two.repeat(2)
+        const nine = eight.multiply(*self)
+        const small = nine.multiply(two)
+        const five = small.square().multiply(nine)
+        const ten = five.repeat(5).multiply(five)
+        const wide = ten.repeat(10).multiply(ten)
+        const deep = wide.repeat(20).multiply(wide)
+        const long = deep.repeat(10).multiply(ten)
+        const high = long.repeat(50).multiply(long)
+        const double = high.repeat(100).multiply(high)
+        const power = double.repeat(50).multiply(long)
+        Chain { small, power }
+    }
+    pub fn invert(self: &Self) -> Element {
+        const parts = self.chain()
+        parts.power.repeat(5).multiply(parts.small)
+    }
+    pub fn root(self: &Self) -> Element {
+        const parts = self.chain()
+        parts.power.repeat(2).multiply(*self)
+    }
+    pub fn encode(self: &Self) -> [u8; 32] {
+        let clean = self.limbs
+        const first = trim(&var clean)
+        clean[0] += first * prime
+        const second = trim(&var clean)
+        clean[0] += second * prime
+        let trial = clean
+        trial[0] += prime
+        const over = trim(&var trial)
+        const take = 0 - over
+        const keep = 0 - (over ^ 1)
+        for index in 0..count {
+            clean[index] = (trial[index] & take) | (clean[index] & keep)
+        }
+        let output: [u8; 32] = [0; 32]
+        for index in 0..count {
+            const offset = index * 2
+            output[offset] = (clean[index] & 0xff).as<u8>()
+            output[offset + 1] = ((clean[index] >> 8) & 0xff).as<u8>()
+        }
+        output
+    }
+    pub fn equal(self: &Self, other: Element) -> bool {
+        const left = self.encode()
+        const right = other.encode()
+        mask.equal(&left, &right)
+    }
+    pub fn select(self: &Self, other: Element, flag: u64) -> Element {
+        const take = 0 - (flag & 1)
+        const keep = 0 - ((flag & 1) ^ 1)
+        let limbs: [u64; 16] = [0; 16]
+        for index in 0..count {
+            limbs[index] = (other.limbs[index] & take) | (self.limbs[index] & keep)
+        }
+        Element { limbs }
+    }
+    pub fn swap(self: &var Self, other: &var Element, flag: u64) {
+        const gate = 0 - (flag & 1)
+        for index in 0..count {
+            const diff = gate & (self.limbs[index] ^ other.limbs[index])
+            self.limbs[index] = self.limbs[index] ^ diff
+            other.limbs[index] = other.limbs[index] ^ diff
+        }
+    }
+}
+
+pub fn clamp(raw: &[u8]) -> [u8; 32] {
+    let key: [u8; 32] = [0; 32]
+    for index in 0..32 {
+        key[index] = raw[index]
+    }
+    key[0] = key[0] & 248
+    key[31] = (key[31] & 127) | 64
+    key
+}
