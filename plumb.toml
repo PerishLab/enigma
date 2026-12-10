@@ -1,0 +1,28 @@
+[layout]
+
+[[layout.seat]]
+path = "lemmas/*"
+anchor = ["simplex.toml"]
+note = "Reusable constant-time modern cryptographic and certificate verification Lemmas."
+
+[[layout.file]]
+name = ["simplex.toml"]
+note = "Workspace manifest for simplex.workspace/v1."
+
+[[layout.file]]
+name = [".gitattributes"]
+note = "Git attribute policy."
+
+[identity]
+ns = "enigma"
+
+[release]
+authority = "https://releases.enigma.perish.uk"
+
+[release.simplex]
+registry = "perish"
+lemmas = ["enigma"]
+
+[release.specs]
+source = "https://specs.enigma.perish.uk"
+version = "v0.0.1"

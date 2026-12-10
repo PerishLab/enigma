@@ -1,0 +1,4 @@
+[[record]]
+target = "AGENTS.md"
+rule = "rule://seat/affirmed"
+authority = "efa31ad952e77e2f6479d5137fd234bbded34e4be7d77f6cc830e0ac5cc9d661"

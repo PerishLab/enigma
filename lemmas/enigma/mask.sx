@@ -1,0 +1,28 @@
+pub fn mask(bit: u8) -> u8 {
+    const unit = bit & 1
+    const pair = unit | (unit << 1)
+    const quad = pair | (pair << 2)
+    quad | (quad << 4)
+}
+
+pub fn choose(flag: u8, first: u8, second: u8) -> u8 {
+    const gate = mask(flag)
+    const flip = gate ^ 0xff
+    (gate & first) | (flip & second)
+}
+
+pub fn zero(byte: u8) -> u8 {
+    const half = byte | (byte >> 4)
+    const pair = half | (half >> 2)
+    const unit = (pair | (pair >> 1)) & 1
+    unit ^ 1
+}
+
+pub fn equal(left: &[u8], right: &[u8]) -> bool {
+    early left.len() != right.len() => false
+    let diff: u8 = 0
+    for index in 0..left.len() {
+        diff = diff | (left[index] ^ right[index])
+    }
+    zero(diff) == 1
+}
