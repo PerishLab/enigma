@@ -1,0 +1,117 @@
+import enigma.{digest, hash, tag}
+
+const limit: usize = 255
+
+pub view Input {
+    pub salt: &[u8]
+    pub secret: &[u8]
+    pub info: &[u8]
+}
+
+Input : Copy {}
+
+pub struct Small {
+    key: [u8; 32]
+    valid: bool
+}
+
+pub struct Large {
+    key: [u8; 64]
+    valid: bool
+}
+
+Small : Self {
+    pub fn extract(salt: &[u8], secret: &[u8]) -> Small {
+        const zeros: [u8; 32] = [0; 32]
+        early salt.len() == 0 => Small { key: tag.short(&zeros, secret), valid: true }
+        Small { key: tag.short(salt, secret), valid: true }
+    }
+    pub fn from(raw: &[u8]) -> Small {
+        let key: [u8; 32] = [0; 32]
+        early raw.len() != hash.size => Small { key, valid: false }
+        for index in 0..hash.size {
+            key[index] = raw[index]
+        }
+        Small { key, valid: true }
+    }
+    pub fn bytes(self: &Self) -> [u8; 32] {
+        self.key
+    }
+    pub fn ready(self: &Self) -> bool {
+        self.valid
+    }
+    pub fn expand(self: &Self, info: &[u8], output: &var [u8]) -> bool {
+        early !self.valid || output.len() > limit * hash.size => false
+        early output.len() == 0 => true
+        const state = tag.Short.start(&self.key)
+        let prior: [u8; 32] = [0; 32]
+        let used: usize = 0
+        let written: usize = 0
+        let round: usize = 1
+        loop {
+            early written >= output.len() => break
+            const mark: [u8; 1] = [round.as<u8>()]
+            prior = state.parts(tag.Parts { head: &prior[..used], body: info, tail: &mark })
+            used = hash.size
+            for index in 0..hash.size {
+                early written >= output.len() => break
+                output[written] = prior[index]
+                written += 1
+            }
+            round += 1
+        }
+        true
+    }
+    pub fn derive(input: Input, output: &var [u8]) -> bool {
+        const key = Small.extract(input.salt, input.secret)
+        key.expand(input.info, output)
+    }
+}
+
+Large : Self {
+    pub fn extract(salt: &[u8], secret: &[u8]) -> Large {
+        const zeros: [u8; 64] = [0; 64]
+        early salt.len() == 0 => Large { key: tag.long(&zeros, secret), valid: true }
+        Large { key: tag.long(salt, secret), valid: true }
+    }
+    pub fn from(raw: &[u8]) -> Large {
+        let key: [u8; 64] = [0; 64]
+        early raw.len() != digest.size => Large { key, valid: false }
+        for index in 0..digest.size {
+            key[index] = raw[index]
+        }
+        Large { key, valid: true }
+    }
+    pub fn bytes(self: &Self) -> [u8; 64] {
+        self.key
+    }
+    pub fn ready(self: &Self) -> bool {
+        self.valid
+    }
+    pub fn expand(self: &Self, info: &[u8], output: &var [u8]) -> bool {
+        early !self.valid || output.len() > limit * digest.size => false
+        early output.len() == 0 => true
+        const state = tag.Long.start(&self.key)
+        let prior: [u8; 64] = [0; 64]
+        let used: usize = 0
+        let written: usize = 0
+        let round: usize = 1
+        loop {
+            early written >= output.len() => break
+            const mark: [u8; 1] = [round.as<u8>()]
+            prior = state.parts(tag.Parts { head: &prior[..used], body: info, tail: &mark })
+            used = digest.size
+            for index in 0..digest.size {
+                early written >= output.len() => break
+                output[written] = prior[index]
+                written += 1
+            }
+            round += 1
+        }
+        true
+    }
+    pub fn derive(input: Input, output: &var [u8]) -> bool {
+        const key = Large.extract(input.salt, input.secret)
+        key.expand(input.info, output)
+    }
+}
