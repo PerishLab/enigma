@@ -1,0 +1,84 @@
+import enigma.cipher.{aes, field, packet}
+import enigma.mask
+
+const ceiling: u64 = 0xfffffffe
+const size: usize = 12
+
+pub fn fits(aad: usize, length: usize) -> bool {
+    const maximum: u64 = 0xffffffffffffffff
+    aad.into<u64>() <= (maximum >> 3) && length.into<u64>() <= ceiling * aes.width.into<u64>()
+}
+
+fn counter(nonce: &[u8], number: u32) -> [u8; 16] {
+    let block: [u8; 16] = [0; 16]
+    for index in 0..size {
+        block[index] = nonce[index]
+    }
+    field.store(number.into<u64>(), &var block[size..])
+    block
+}
+
+fn crypt(key: &aes.Key, input: packet.Input, text: packet.Text, output: &var [u8]) -> bool {
+    let stream: [u8; 16] = [0; 16]
+    let offset: usize = 0
+    loop {
+        const rest = output.len() - offset
+        early rest == 0 => break
+        const number = 2 + (offset / aes.width).as<u32>()
+        const block = counter(input.nonce, number)
+        early !key.block(&block, &var stream) => false
+        for index in 0..aes.width {
+            early index == rest => break
+            output[offset + index] = (text.data[offset + index] ^ stream[index]) & text.gate
+        }
+        early rest <= aes.width => break
+        offset += aes.width
+    }
+    true
+}
+
+fn authenticate(key: &aes.Key, input: packet.Input, data: &[u8]) -> [u8; 16] {
+    const zero: [u8; 16] = [0; 16]
+    let secret: [u8; 16] = [0; 16]
+    let code: [u8; 16] = [0; 16]
+    early !key.block(&zero, &var secret) => code
+    let hash = field.Hash.start(&secret)
+    hash.padded(input.aad)
+    hash.padded(data)
+    let lengths: [u8; 16] = [0; 16]
+    field.store(input.aad.len().into<u64>() << 3, &var lengths[..8])
+    field.store(data.len().into<u64>() << 3, &var lengths[8..])
+    hash.padded(&lengths)
+    const digest = hash.finish()
+    const initial = counter(input.nonce, 1)
+    early !key.block(&initial, &var code) => code
+    for index in 0..field.width {
+        code[index] = code[index] ^ digest[index]
+    }
+    code
+}
+
+fn valid(input: packet.Input, data: &[u8], output: usize, tag: usize) -> bool {
+    early input.nonce.len() != size => false
+    data.len() == output && tag == field.width && fits(input.aad.len(), data.len())
+}
+
+pub fn seal(data: &[u8], input: packet.Input, output: &var [u8], code: &var [u8]) -> bool {
+    early !valid(input, data, output.len(), code.len()) => false
+    const key = aes.Key.start(input.key)
+    early !key.ready() => false
+    early !crypt(&key, input, packet.Text { data, gate: 0xff }, output) => false
+    const expect = authenticate(&key, input, output)
+    packet.copy(&expect, code)
+    true
+}
+
+pub fn open(data: &[u8], input: packet.Input, code: &[u8], output: &var [u8]) -> bool {
+    early !valid(input, data, output.len(), code.len()) => packet.wipe(output)
+    const key = aes.Key.start(input.key)
+    early !key.ready() => packet.wipe(output)
+    const expect = authenticate(&key, input, data)
+    const gate = packet.gate(&expect, code)
+    const written = crypt(&key, input, packet.Text { data, gate }, output)
+    written && mask.equal(&expect, code)
+}
