@@ -1,0 +1,57 @@
+import enigma.cipher.packet
+import enigma.curve.{field, point, scalar}
+import enigma.digest
+
+pub const seed: usize = 32
+pub const key: usize = 32
+pub const signature: usize = 64
+
+fn challenge(first: &[u8], second: &[u8], message: &[u8]) -> [u8; 32] {
+    let state = digest.Digest.start()
+    state.update(first)
+    state.update(second)
+    state.update(message)
+    const hashed = state.finish()
+    scalar.Scalar.wide(&hashed).encode()
+}
+
+pub fn public(secret: &[u8; 32], output: &var [u8; 32]) {
+    const hashed = digest.digest(secret)
+    const clamped = field.clamp(&hashed[..key])
+    const derived = point.Point.base().multiply(&clamped).encode()
+    packet.copy(&derived, output)
+}
+
+pub fn sign(secret: &[u8; 32], message: &[u8], output: &var [u8; 64]) {
+    const hashed = digest.digest(secret)
+    const clamped = field.clamp(&hashed[..key])
+    const author = point.Point.base().multiply(&clamped).encode()
+    let nonce = digest.Digest.start()
+    nonce.update(&hashed[key..])
+    nonce.update(message)
+    const wide = nonce.finish()
+    const token = scalar.Scalar.wide(&wide).encode()
+    const commit = point.Point.base().multiply(&token).encode()
+    const factor = challenge(&commit, &author, message)
+    const response = scalar.Scalar.combine(&token, &factor, &clamped).encode()
+    packet.copy(&commit, &var output[..key])
+    packet.copy(&response, &var output[key..])
+}
+
+pub fn verify(peer: &[u8], message: &[u8], code: &[u8]) -> bool {
+    early peer.len() != key || code.len() != signature => false
+    early !scalar.Scalar.canonical(&code[key..]) => false
+    const author = point.Point.decode(peer)
+    early !author.valid => false
+    const empty = point.Point.identity()
+    early author.point.clear().equal(empty) => false
+    const commit = point.Point.decode(&code[..key])
+    early !commit.valid => false
+    early commit.point.clear().equal(empty) => false
+    const factor = challenge(&code[..key], peer, message)
+    let response: [u8; 32] = [0; 32]
+    packet.copy(&code[key..], &var response)
+    const left = point.Point.base().multiply(&response).clear()
+    const right = commit.point.add(author.point.multiply(&factor)).clear()
+    left.equal(right)
+}

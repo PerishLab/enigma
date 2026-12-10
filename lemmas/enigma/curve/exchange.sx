@@ -1,0 +1,96 @@
+import enigma.cipher.packet
+import enigma.curve.field
+import enigma.mask
+
+pub const size: usize = 32
+const factor: u64 = 121665
+const origin: u8 = 9
+
+struct Ladder {
+    base: field.Element
+    near: field.Element
+    norm: field.Element
+    far: field.Element
+    scale: field.Element
+}
+
+Ladder : Copy {}
+
+Ladder : Self {
+    fn start(point: &[u8]) -> Ladder {
+        const base = field.Element.load(point)
+        Ladder {
+            base,
+            near: field.Element.from(1),
+            norm: field.Element.from(0),
+            far: base,
+            scale: field.Element.from(1),
+        }
+    }
+    fn flip(self: &Self, flag: u64) -> Ladder {
+        Ladder {
+            base: self.base,
+            near: self.near.select(self.far, flag),
+            norm: self.norm.select(self.scale, flag),
+            far: self.far.select(self.near, flag),
+            scale: self.scale.select(self.norm, flag),
+        }
+    }
+    fn step(self: &Self) -> Ladder {
+        const sum = self.near.add(self.norm)
+        const square = sum.square()
+        const diff = self.near.subtract(self.norm)
+        const other = diff.square()
+        const delta = square.subtract(other)
+        const upper = self.far.add(self.scale)
+        const lower = self.far.subtract(self.scale)
+        const left = lower.multiply(sum)
+        const right = upper.multiply(diff)
+        const far = left.add(right).square()
+        const scale = self.base.multiply(left.subtract(right).square())
+        const near = square.multiply(other)
+        const norm = delta.multiply(square.add(field.Element.from(factor).multiply(delta)))
+        Ladder { base: self.base, near, norm, far, scale }
+    }
+    fn finish(self: &Self) -> [u8; 32] {
+        self.near.multiply(self.norm.invert()).encode()
+    }
+    fn run(self: &Self, secret: &[u8]) -> [u8; 32] {
+        const key = field.clamp(secret)
+        let state = *self
+        let prior: u64 = 0
+        for round in 0..255 {
+            const bit = 254 - round
+            const shift = (bit % 8).as<u8>()
+            const current = ((key[bit / 8] >> shift) & 1).into<u64>()
+            state = state.flip(prior ^ current)
+            prior = current
+            state = state.step()
+        }
+        state = state.flip(prior)
+        state.finish()
+    }
+}
+
+pub fn scalar(secret: &[u8], point: &[u8], output: &var [u8]) -> bool {
+    early secret.len() != size || point.len() != size || output.len() != size => false
+    const state = Ladder.start(point)
+    const result = state.run(secret)
+    packet.copy(&result, output)
+    true
+}
+
+pub fn public(secret: &[u8; 32], output: &var [u8; 32]) {
+    let base: [u8; 32] = [0; 32]
+    base[0] = origin
+    const state = Ladder.start(&base)
+    const result = state.run(secret)
+    packet.copy(&result, output)
+}
+
+pub fn agree(secret: &[u8], peer: &[u8], output: &var [u8]) -> bool {
+    early !scalar(secret, peer, output) => packet.wipe(output)
+    const zeros: [u8; 32] = [0; 32]
+    early mask.equal(output, &zeros) => packet.wipe(output)
+    true
+}

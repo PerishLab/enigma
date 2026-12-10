@@ -1,0 +1,114 @@
+import enigma.cipher.packet
+
+pub const size: usize = 32
+const mask: u64 = 0xffffffff
+const radix: u64 = 0x100000000
+const short: u64 = 0xffff
+
+const order: [u64; 8] = [
+    0x5cf5d3ed,
+    0x5812631a,
+    0xa2f79cd6,
+    0x14def9de,
+    0,
+    0,
+    0,
+    0x10000000,
+]
+
+pub struct Scalar {
+    words: [u64; 8]
+}
+
+Scalar : Copy {}
+
+fn load(data: &[u8]) -> [u64; 8] {
+    let words: [u64; 8] = [0; 8]
+    for index in 0..8 {
+        words[index] = packet.load(data, index * 4).into<u64>()
+    }
+    words
+}
+
+fn split(data: &[u8; 32]) -> [u64; 16] {
+    let limbs: [u64; 16] = [0; 16]
+    for index in 0..16 {
+        const offset = index * 2
+        limbs[index] = data[offset].into<u64>() | (data[offset + 1].into<u64>() << 8)
+    }
+    limbs
+}
+
+fn subtract(words: &[u64; 8], trial: &var [u64; 8]) -> u64 {
+    let borrow: u64 = 0
+    for index in 0..8 {
+        const drop = order[index] + borrow
+        const value = words[index] + radix - drop
+        trial[index] = value & mask
+        borrow = (value >> 32) ^ 1
+    }
+    borrow
+}
+
+Scalar : Self {
+    pub fn canonical(data: &[u8]) -> bool {
+        early data.len() != size => false
+        const words = load(data)
+        let trial: [u64; 8] = [0; 8]
+        subtract(&words, &var trial) == 1
+    }
+    pub fn wide(data: &[u8; 64]) -> Scalar {
+        let words: [u64; 8] = [0; 8]
+        for step in 0..512 {
+            const bit = 511 - step
+            const shift = (bit % 8).as<u8>()
+            let carry = ((data[bit / 8] >> shift) & 1).into<u64>()
+            for index in 0..8 {
+                const value = (words[index] << 1) | carry
+                words[index] = value & mask
+                carry = value >> 32
+            }
+            let trial: [u64; 8] = [0; 8]
+            const borrow = subtract(&words, &var trial)
+            const take = 0 - (borrow ^ 1)
+            const keep = 0 - borrow
+            for index in 0..8 {
+                words[index] = (trial[index] & take) | (words[index] & keep)
+            }
+        }
+        Scalar { words }
+    }
+    pub fn combine(base: &[u8; 32], left: &[u8; 32], right: &[u8; 32]) -> Scalar {
+        const first = split(base)
+        const second = split(left)
+        const third = split(right)
+        let limbs: [u64; 32] = [0; 32]
+        for index in 0..16 {
+            limbs[index] = first[index]
+        }
+        for outer in 0..16 {
+            for inner in 0..16 {
+                limbs[outer + inner] += second[outer] * third[inner]
+            }
+        }
+        let buffer: [u8; 64] = [0; 64]
+        let extra: u64 = 0
+        for index in 0..32 {
+            const value = limbs[index] + extra
+            const limb = value & short
+            extra = value >> 16
+            const offset = index * 2
+            buffer[offset] = (limb & 0xff).as<u8>()
+            buffer[offset + 1] = ((limb >> 8) & 0xff).as<u8>()
+        }
+        Scalar.wide(&buffer)
+    }
+    pub fn encode(self: &Self) -> [u8; 32] {
+        let output: [u8; 32] = [0; 32]
+        for index in 0..8 {
+            const offset = index * 4
+            packet.store(self.words[index], &var output[offset..offset + 4])
+        }
+        output
+    }
+}

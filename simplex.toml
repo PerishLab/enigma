@@ -1,3 +1,3 @@
 schema = "simplex.workspace/v1"
 lemmas = ["enigma"]
-terms = ["aad", "aead", "aes", "chacha", "enigma", "gcm"]
+terms = ["aad", "aead", "aes", "chacha", "edwards", "enigma", "gcm"]
