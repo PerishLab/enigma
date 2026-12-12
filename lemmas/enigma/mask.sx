@@ -1,14 +1,9 @@
 pub fn mask(bit: u8) -> u8 {
-    const unit = bit & 1
-    const pair = unit | (unit << 1)
-    const quad = pair | (pair << 2)
-    quad | (quad << 4)
+    pick((bit & 1) != 0, 0xff, 0)
 }
 
 pub fn choose(flag: u8, first: u8, second: u8) -> u8 {
-    const gate = mask(flag)
-    const flip = gate ^ 0xff
-    (gate & first) | (flip & second)
+    pick((flag & 1) != 0, first, second)
 }
 
 pub fn zero(byte: u8) -> u8 {

@@ -1,7 +1,10 @@
 import enigma.hash
 import enigma.verify.{limb, point, ring}
 
-const width: usize = 32
+pub const coordinate: usize = 32
+pub const scalar: usize = coordinate
+pub const signature: usize = 2 * scalar
+pub const key: usize = 1 + 2 * coordinate
 const count: usize = point.count
 const prefix: u8 = 0x04
 
@@ -81,7 +84,7 @@ fn order() -> ring.Ring {
     ring.Ring.from(limb.Number.load(&words), count)
 }
 
-fn base(ring: &ring.Ring) -> point.Point {
+fn base(prime: &ring.Ring) -> point.Point {
     const first: [u8; 32] = [
         0x6b,
         0x17,
@@ -150,14 +153,14 @@ fn base(ring: &ring.Ring) -> point.Point {
         0x51,
         0xf5,
     ]
-    const x = limb.Number.load(&first)
-    const y = limb.Number.load(&second)
-    const first = ring.scale(&x)
-    const second = ring.scale(&y)
-    point.Point.peer(&first, &second, ring)
+    let x = limb.Number.load(&first)
+    let y = limb.Number.load(&second)
+    prime.scale(&var x.words)
+    prime.scale(&var y.words)
+    point.Point.peer(&x, &y, prime)
 }
 
-fn curve(key: &point.Point, ring: &ring.Ring) -> bool {
+fn curve(key: &point.Point, prime: &ring.Ring) -> bool {
     const intercept: [u8; 32] = [
         0x5a,
         0xc6,
@@ -192,58 +195,67 @@ fn curve(key: &point.Point, ring: &ring.Ring) -> bool {
         0x60,
         0x4b,
     ]
-    const parameter = limb.Number.load(&intercept)
-    const constant = ring.scale(&parameter)
-    const x = key.x.load()
-    const y = key.y.load()
-    const square = ring.square(&x)
-    const cube = ring.multiply(&square, &x)
-    const twice = ring.add(&x, &x)
-    const triple = ring.add(&twice, &x)
-    const gap = ring.subtract(&cube, &triple)
-    const expect = ring.add(&gap, &constant)
-    const actual = ring.square(&y)
-    ring.subtract(&actual, &expect).zero(count) == 1
+    let constant = limb.Number.load(&intercept)
+    prime.scale(&var constant.words)
+    let square = point.Coordinate.from(0)
+    let cube = point.Coordinate.from(0)
+    let twice = point.Coordinate.from(0)
+    let triple = point.Coordinate.from(0)
+    prime.square(&key.x.words, &var square.words)
+    prime.multiply(ring.Operands { left: &square.words, right: &key.x.words }, &var cube.words)
+    prime.add(ring.Operands { left: &key.x.words, right: &key.x.words }, &var twice.words)
+    prime.add(ring.Operands { left: &twice.words, right: &key.x.words }, &var triple.words)
+    prime.subtract(ring.Operands { left: &cube.words, right: &triple.words }, &var square.words)
+    prime.add(ring.Operands { left: &square.words, right: &constant.words }, &var cube.words)
+    prime.square(&key.y.words, &var square.words)
+    prime.subtract(ring.Operands { left: &square.words, right: &cube.words }, &var twice.words)
+    limb.zero(&twice.words)
 }
 
-fn response(message: &[u8], first: &limb.Number, second: &limb.Number, key: &point.Point) -> limb.Number {
+fn response(message: &[u8], first: &limb.Number, second: &limb.Number, key: &point.Point) -> point.Coordinate {
     const group = order()
-    const ring = field()
+    const prime = field()
     const digest = hash.digest(message)
-    const hashed = limb.Number.load(&digest)
-    const challenge = group.reduce(&hashed, 0)
-    const scaled = group.scale(second)
-    const factor = group.invert(&scaled)
-    const left = group.multiply(&challenge, &factor)
-    const right = group.multiply(first, &factor)
-    const source = point.Term { point: base(&ring), scalar: point.Coordinate.from(&left) }
-    const peer = point.Term { point: *key, scalar: point.Coordinate.from(&right) }
-    const sum = point.sum(&source, &peer, &ring)
-    const x = sum.x.load()
-    const z = sum.z.load()
-    early z.zero(count) == 1 => limb.Number.from(0)
-    const invert = ring.invert(&z)
-    const square = ring.square(&invert)
-    const product = ring.multiply(&x, &square)
-    const coordinate = ring.decode(&product)
-    group.reduce(&coordinate, 0)
+    let challenge = limb.Number.load(&digest)
+    group.reduce(&var challenge.words, 0)
+    let scaled = point.Coordinate.load(second)
+    group.scale(&var scaled.words)
+    let factor = point.Coordinate.from(0)
+    let left = point.Coordinate.from(0)
+    let right = point.Coordinate.from(0)
+    group.invert(&scaled.words, ring.Target { words: &var factor.words })
+    group.multiply(ring.Operands { left: &challenge.words, right: &factor.words }, &var left.words)
+    group.multiply(ring.Operands { left: &first.words, right: &factor.words }, &var right.words)
+    const source = point.Term { point: base(&prime), scalar: left }
+    const peer = point.Term { point: *key, scalar: right }
+    let sum = point.Point.infinity()
+    point.sum(&source, &peer, &prime, &var sum)
+    early limb.zero(&sum.z.words) => point.Coordinate.from(0)
+    prime.invert(&sum.z.words, ring.Target { words: &var factor.words })
+    prime.square(&factor.words, &var left.words)
+    prime.multiply(ring.Operands { left: &sum.x.words, right: &left.words }, &var right.words)
+    prime.decode(&right.words, &var left.words)
+    group.reduce(&var left.words, 0)
+    left
 }
 
-pub fn verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    early public.len() != 1 + 2 * width || signature.len() != 2 * width => false
+pub fn verify(public: &[u8], message: &[u8], code: &[u8]) -> bool {
+    early public.len() != key || code.len() != signature => false
     early public[0] != prefix => false
-    const first = limb.Number.load(&signature[..width])
-    const second = limb.Number.load(&signature[width..])
+    const first = limb.Number.load(&code[..scalar])
+    const second = limb.Number.load(&code[scalar..])
     const group = order()
     early !group.contains(&first) || !group.contains(&second) => false
-    const x = limb.Number.load(&public[1..1 + width])
-    const y = limb.Number.load(&public[1 + width..])
-    const ring = field()
-    early !x.less(&ring.modulus, count) || !y.less(&ring.modulus, count) => false
-    const left = ring.scale(&x)
-    const right = ring.scale(&y)
-    const key = point.Point.peer(&left, &right, &ring)
-    early !curve(&key, &ring) => false
-    const actual = response(message, &first, &second, &key)
-    group.subtract(&first, &actual).zero(count) == 1
+    let x = limb.Number.load(&public[1..1 + coordinate])
+    let y = limb.Number.load(&public[1 + coordinate..])
+    const prime = field()
+    early !x.less(&prime.modulus, count) || !y.less(&prime.modulus, count) => false
+    prime.scale(&var x.words)
+    prime.scale(&var y.words)
+    const peer = point.Point.peer(&x, &y, &prime)
+    early !curve(&peer, &prime) => false
+    const actual = response(message, &first, &second, &peer)
+    let gap = point.Coordinate.from(0)
+    group.subtract(ring.Operands { left: &first.words, right: &actual.words }, &var gap.words)
+    limb.zero(&gap.words)
 }

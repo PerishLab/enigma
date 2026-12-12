@@ -4,7 +4,8 @@ import enigma.digest
 
 pub const seed: usize = 32
 pub const key: usize = 32
-pub const signature: usize = 64
+pub const response: usize = scalar.size
+pub const signature: usize = key + response
 
 fn challenge(first: &[u8], second: &[u8], message: &[u8]) -> [u8; 32] {
     let state = digest.Digest.start()
@@ -18,20 +19,26 @@ fn challenge(first: &[u8], second: &[u8], message: &[u8]) -> [u8; 32] {
 pub fn public(secret: &[u8; 32], output: &var [u8; 32]) {
     const hashed = digest.digest(secret)
     const clamped = field.clamp(&hashed[..key])
-    const derived = point.Point.base().multiply(&clamped).encode()
-    packet.copy(&derived, output)
+    let derived = point.Point.identity()
+    point.Point.base().multiply(&clamped, &var derived)
+    const bytes = derived.encode()
+    packet.copy(&bytes, output)
 }
 
 pub fn sign(secret: &[u8; 32], message: &[u8], output: &var [u8; 64]) {
     const hashed = digest.digest(secret)
     const clamped = field.clamp(&hashed[..key])
-    const author = point.Point.base().multiply(&clamped).encode()
+    const base = point.Point.base()
+    let product = point.Point.identity()
+    base.multiply(&clamped, &var product)
+    const author = product.encode()
     let nonce = digest.Digest.start()
     nonce.update(&hashed[key..])
     nonce.update(message)
     const wide = nonce.finish()
     const token = scalar.Scalar.wide(&wide).encode()
-    const commit = point.Point.base().multiply(&token).encode()
+    base.multiply(&token, &var product)
+    const commit = product.encode()
     const factor = challenge(&commit, &author, message)
     const response = scalar.Scalar.combine(&token, &factor, &clamped).encode()
     packet.copy(&commit, &var output[..key])
@@ -44,14 +51,22 @@ pub fn verify(peer: &[u8], message: &[u8], code: &[u8]) -> bool {
     const author = point.Point.decode(peer)
     early !author.valid => false
     const empty = point.Point.identity()
-    early author.point.clear().equal(empty) => false
+    let cleared = point.Point.identity()
+    author.point.clear(&var cleared)
+    early cleared.equal(&empty) => false
     const commit = point.Point.decode(&code[..key])
     early !commit.valid => false
-    early commit.point.clear().equal(empty) => false
+    commit.point.clear(&var cleared)
+    early cleared.equal(&empty) => false
     const factor = challenge(&code[..key], peer, message)
     let response: [u8; 32] = [0; 32]
     packet.copy(&code[key..], &var response)
-    const left = point.Point.base().multiply(&response).clear()
-    const right = commit.point.add(author.point.multiply(&factor)).clear()
-    left.equal(right)
+    let product = point.Point.identity()
+    point.Point.base().multiply(&response, &var product)
+    let left = point.Point.identity()
+    product.clear(&var left)
+    author.point.multiply(&factor, &var product)
+    commit.point.add(&product, &var cleared)
+    cleared.clear(&var product)
+    left.equal(&product)
 }

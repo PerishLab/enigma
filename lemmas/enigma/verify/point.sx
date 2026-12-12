@@ -1,33 +1,23 @@
 import enigma.verify.{limb, ring}
 
-pub const count: usize = 8
+pub const count: usize = 4
 
 pub struct Coordinate {
-    words: [u32; 8]
+    pub words: [u64; 4]
 }
 
 Coordinate : Copy {}
 
 Coordinate : Self {
-    pub fn from(value: &limb.Number) -> Coordinate {
-        let words: [u32; 8] = [0; 8]
-        for index in 0..count {
-            words[index] = value.words[index]
-        }
+    pub fn from(word: u64) -> Coordinate {
+        let words: [u64; 4] = [0; 4]
+        words[0] = word
         Coordinate { words }
     }
-    pub fn load(self: &Self) -> limb.Number {
-        let value = limb.Number.from(0)
+    pub fn load(value: &limb.Number) -> Coordinate {
+        let words: [u64; 4] = [0; 4]
         for index in 0..count {
-            value.words[index] = self.words[index]
-        }
-        value
-    }
-    fn choose(self: &Self, other: &Coordinate, flag: u32) -> Coordinate {
-        const mask = limb.limit.as<u32>() * flag
-        let words: [u32; 8] = [0; 8]
-        for index in 0..count {
-            words[index] = self.words[index] ^ ((self.words[index] ^ other.words[index]) & mask)
+            words[index] = value.words[index]
         }
         Coordinate { words }
     }
@@ -46,111 +36,97 @@ struct Offset {
     y: Coordinate
 }
 
-fn twice(value: &limb.Number, ring: &ring.Ring) -> limb.Number {
-    ring.add(value, value)
-}
-
-fn quadruple(value: &limb.Number, ring: &ring.Ring) -> limb.Number {
-    const doubled = twice(value, ring)
-    twice(&doubled, ring)
-}
-
 Point : Self {
-    fn from(x: &limb.Number, y: &limb.Number, z: &limb.Number) -> Point {
-        Point { x: Coordinate.from(x), y: Coordinate.from(y), z: Coordinate.from(z) }
-    }
-    pub fn peer(x: &limb.Number, y: &limb.Number, ring: &ring.Ring) -> Point {
-        const one = limb.Number.from(1)
-        const z = ring.scale(&one)
-        Point.from(x, y, &z)
+    pub fn peer(x: &limb.Number, y: &limb.Number, prime: &ring.Ring) -> Point {
+        let z = Coordinate.from(1)
+        prime.scale(&var z.words)
+        Point { x: Coordinate.load(x), y: Coordinate.load(y), z }
     }
     pub fn infinity() -> Point {
-        const zero = limb.Number.from(0)
-        Point.from(&zero, &zero, &zero)
+        const zero = Coordinate.from(0)
+        Point { x: zero, y: zero, z: zero }
     }
-    fn choose(self: &Self, second: &Point, flag: u32) -> Point {
-        const x = self.x.choose(&second.x, flag)
-        const y = self.y.choose(&second.y, flag)
-        const z = self.z.choose(&second.z, flag)
-        Point { x, y, z }
+    fn select(self: &var Self, other: &Point, flag: bool) {
+        limb.select(&var self.x.words, &other.x.words, flag)
+        limb.select(&var self.y.words, &other.y.words, flag)
+        limb.select(&var self.z.words, &other.z.words, flag)
     }
-    fn factor(self: &Self, ring: &ring.Ring) -> limb.Number {
-        const x = self.x.load()
-        const z = self.z.load()
-        const delta = ring.square(&z)
-        const gap = ring.subtract(&x, &delta)
-        const total = ring.add(&x, &delta)
-        const rate = ring.multiply(&gap, &total)
-        const doubled = twice(&rate, ring)
-        ring.add(&doubled, &rate)
+    fn factor(self: &Self, prime: &ring.Ring, output: &var Coordinate) {
+        let delta = Coordinate.from(0)
+        let gap = Coordinate.from(0)
+        let total = Coordinate.from(0)
+        prime.square(&self.z.words, &var delta.words)
+        prime.subtract(ring.Operands { left: &self.x.words, right: &delta.words }, &var gap.words)
+        prime.add(ring.Operands { left: &self.x.words, right: &delta.words }, &var total.words)
+        prime.multiply(ring.Operands { left: &gap.words, right: &total.words }, &var delta.words)
+        prime.add(ring.Operands { left: &delta.words, right: &delta.words }, &var gap.words)
+        prime.add(ring.Operands { left: &gap.words, right: &delta.words }, &var output.words)
     }
-    fn double(self: &Self, ring: &ring.Ring) -> Point {
-        const x = self.x.load()
-        const y = self.y.load()
-        const z = self.z.load()
-        const gamma = ring.square(&y)
-        const beta = ring.multiply(&x, &gamma)
-        const alpha = self.factor(ring)
-        const offset = quadruple(&beta, ring)
-        const squared = ring.square(&alpha)
-        const bias = twice(&offset, ring)
-        const first = ring.subtract(&squared, &bias)
-        const distance = ring.subtract(&offset, &first)
-        const product = ring.multiply(&alpha, &distance)
-        const fourth = ring.square(&gamma)
-        const quarter = quadruple(&fourth, ring)
-        const height = twice(&quarter, ring)
-        const second = ring.subtract(&product, &height)
-        const depth = ring.multiply(&y, &z)
-        const scale = twice(&depth, ring)
-        Point.from(&first, &second, &scale)
+    fn double(self: &Self, prime: &ring.Ring, output: &var Point) {
+        let gamma = Coordinate.from(0)
+        let beta = Coordinate.from(0)
+        let alpha = Coordinate.from(0)
+        let bias = Coordinate.from(0)
+        let work = Coordinate.from(0)
+        prime.square(&self.y.words, &var gamma.words)
+        prime.multiply(ring.Operands { left: &self.x.words, right: &gamma.words }, &var beta.words)
+        self.factor(prime, &var alpha)
+        prime.double(&var beta.words)
+        prime.double(&var beta.words)
+        prime.add(ring.Operands { left: &beta.words, right: &beta.words }, &var bias.words)
+        prime.square(&alpha.words, &var work.words)
+        prime.subtract(ring.Operands { left: &work.words, right: &bias.words }, &var output.x.words)
+        prime.subtract(ring.Operands { left: &beta.words, right: &output.x.words }, &var work.words)
+        prime.multiply(ring.Operands { left: &alpha.words, right: &work.words }, &var beta.words)
+        prime.square(&gamma.words, &var work.words)
+        prime.double(&var work.words)
+        prime.double(&var work.words)
+        prime.double(&var work.words)
+        prime.subtract(ring.Operands { left: &beta.words, right: &work.words }, &var output.y.words)
+        prime.multiply(ring.Operands { left: &self.y.words, right: &self.z.words }, &var output.z.words)
+        prime.double(&var output.z.words)
     }
-    fn rate(self: &Self, peer: &Point, ring: &ring.Ring) -> Offset {
-        const x = self.x.load()
-        const y = self.y.load()
-        const z = self.z.load()
-        const other = peer.x.load()
-        const height = peer.y.load()
-        const squared = ring.square(&z)
-        const cubed = ring.multiply(&squared, &z)
-        const right = ring.multiply(&other, &squared)
-        const rise = ring.multiply(&height, &cubed)
-        const first = ring.subtract(&right, &x)
-        const second = ring.subtract(&rise, &y)
-        Offset { x: Coordinate.from(&first), y: Coordinate.from(&second) }
+    fn rate(self: &Self, peer: &Point, prime: &ring.Ring) -> Offset {
+        let square = Coordinate.from(0)
+        let cube = Coordinate.from(0)
+        let work = Coordinate.from(0)
+        let x = Coordinate.from(0)
+        let y = Coordinate.from(0)
+        prime.square(&self.z.words, &var square.words)
+        prime.multiply(ring.Operands { left: &square.words, right: &self.z.words }, &var cube.words)
+        prime.multiply(ring.Operands { left: &peer.x.words, right: &square.words }, &var work.words)
+        prime.subtract(ring.Operands { left: &work.words, right: &self.x.words }, &var x.words)
+        prime.multiply(ring.Operands { left: &peer.y.words, right: &cube.words }, &var work.words)
+        prime.subtract(ring.Operands { left: &work.words, right: &self.y.words }, &var y.words)
+        Offset { x, y }
     }
-    fn intersect(self: &Self, first: &limb.Number, second: &limb.Number, ring: &ring.Ring) -> Point {
-        const anchor = self.x.load()
-        const height = self.y.load()
-        const scale = self.z.load()
-        const square = ring.square(first)
-        const cube = ring.multiply(&square, first)
-        const offset = ring.multiply(&anchor, &square)
-        const rate = ring.square(second)
-        const delta = ring.subtract(&rate, &cube)
-        const doubled = twice(&offset, ring)
-        const x = ring.subtract(&delta, &doubled)
-        const distance = ring.subtract(&offset, &x)
-        const product = ring.multiply(second, &distance)
-        const drop = ring.multiply(&height, &cube)
-        const y = ring.subtract(&product, &drop)
-        const z = ring.multiply(&scale, first)
-        Point.from(&x, &y, &z)
+    fn intersect(self: &Self, rise: &Offset, prime: &ring.Ring, output: &var Point) {
+        let square = Coordinate.from(0)
+        let cube = Coordinate.from(0)
+        let offset = Coordinate.from(0)
+        let work = Coordinate.from(0)
+        let delta = Coordinate.from(0)
+        prime.square(&rise.x.words, &var square.words)
+        prime.multiply(ring.Operands { left: &square.words, right: &rise.x.words }, &var cube.words)
+        prime.multiply(ring.Operands { left: &self.x.words, right: &square.words }, &var offset.words)
+        prime.square(&rise.y.words, &var work.words)
+        prime.subtract(ring.Operands { left: &work.words, right: &cube.words }, &var delta.words)
+        prime.add(ring.Operands { left: &offset.words, right: &offset.words }, &var work.words)
+        prime.subtract(ring.Operands { left: &delta.words, right: &work.words }, &var output.x.words)
+        prime.subtract(ring.Operands { left: &offset.words, right: &output.x.words }, &var work.words)
+        prime.multiply(ring.Operands { left: &rise.y.words, right: &work.words }, &var delta.words)
+        prime.multiply(ring.Operands { left: &self.y.words, right: &cube.words }, &var work.words)
+        prime.subtract(ring.Operands { left: &delta.words, right: &work.words }, &var output.y.words)
+        prime.multiply(ring.Operands { left: &self.z.words, right: &rise.x.words }, &var output.z.words)
     }
-    fn add(self: &Self, peer: &Point, ring: &ring.Ring) -> Point {
-        const rise = self.rate(peer, ring)
-        const first = rise.x.load()
-        const second = rise.y.load()
-        const scale = self.z.load()
-        const candidate = self.intersect(&first, &second, ring)
-        const same = first.zero(count) & second.zero(count)
-        const factor = self.double(ring)
-        const chosen = candidate.choose(&factor, same)
-        chosen.choose(peer, scale.zero(count))
-    }
-    fn step(self: &Self, peer: &Point, flag: u32, ring: &ring.Ring) -> Point {
-        const sum = self.add(peer, ring)
-        self.choose(&sum, flag)
+    fn add(self: &Self, peer: &Point, prime: &ring.Ring, output: &var Point) {
+        const rise = self.rate(peer, prime)
+        self.intersect(&rise, prime, output)
+        const same: u8 = pick(limb.zero(&rise.x.words), 1, 0) & pick(limb.zero(&rise.y.words), 1, 0)
+        let doubled = Point.infinity()
+        self.double(prime, &var doubled)
+        output.select(&doubled, same != 0)
+        output.select(peer, limb.zero(&self.z.words))
     }
 }
 
@@ -159,16 +135,17 @@ pub struct Term {
     pub scalar: Coordinate
 }
 
-pub fn sum(left: &Term, right: &Term, ring: &ring.Ring) -> Point {
-    const bits = ring.count * limb.width
-    const first = left.scalar.load()
-    const second = right.scalar.load()
-    let point = Point.infinity()
+pub fn sum(left: &Term, right: &Term, prime: &ring.Ring, output: &var Point) {
+    const bits = count * limb.width
+    *output = Point.infinity()
+    let doubled = Point.infinity()
+    let added = Point.infinity()
     for index in 0..bits {
         const offset = bits - index - 1
-        point = point.double(ring)
-        point = point.step(&left.point, first.bit(offset), ring)
-        point = point.step(&right.point, second.bit(offset), ring)
+        output.double(prime, &var doubled)
+        doubled.add(&left.point, prime, &var added)
+        doubled.select(&added, limb.bit(&left.scalar.words, offset))
+        doubled.add(&right.point, prime, output)
+        output.select(&doubled, !limb.bit(&right.scalar.words, offset))
     }
-    point
 }

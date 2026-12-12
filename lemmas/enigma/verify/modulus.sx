@@ -32,14 +32,15 @@ pub fn recover(key: Key, signature: &[u8], output: &var [u8; 512]) -> usize {
     const size = bits(key.modulus)
     early size < minimum || !valid(key.exponent, length) => 0
     const modulus = limb.Number.load(key.modulus)
-    const code = limb.Number.load(signature)
+    let code = limb.Number.load(signature)
     const exponent = limb.Number.load(key.exponent)
     const count = (length + limb.octets - 1) / limb.octets
     early !code.less(&modulus, count) || !exponent.less(&modulus, count) => 0
-    const ring = ring.Ring.from(modulus, count)
-    const scaled = ring.scale(&code)
-    const value = ring.power(&scaled, &exponent, bits(key.exponent))
-    const decoded = ring.decode(&value)
-    decoded.store(&var output[..length])
+    const group = ring.Ring.from(modulus, count)
+    group.scale(&var code.words)
+    let value = limb.Number.from(0)
+    group.power(&code.words, ring.Power { value: &exponent.words, bits: bits(key.exponent) }, ring.Target { words: &var value.words })
+    group.decode(&value.words, &var code.words)
+    code.store(&var output[..length])
     size
 }

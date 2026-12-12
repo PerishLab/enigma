@@ -117,6 +117,20 @@ fn adjust(base: field.Element, direct: bool) -> field.Element {
     base.multiply(field.Element.raw(quarter))
 }
 
+view Factors {
+    delta: &field.Element
+    lower: &field.Element
+    upper: &field.Element
+    total: &field.Element
+}
+
+fn write(factors: Factors, output: &var Point) {
+    factors.delta.compose(factors.lower, &var output.alpha)
+    factors.upper.compose(factors.total, &var output.beta)
+    factors.lower.compose(factors.upper, &var output.scale)
+    factors.delta.compose(factors.total, &var output.cross)
+}
+
 Point : Self {
     pub fn identity() -> Point {
         Point {
@@ -136,15 +150,13 @@ Point : Self {
             cross: alpha.multiply(beta),
         }
     }
-    pub fn select(self: &Self, other: Point, flag: u64) -> Point {
-        Point {
-            alpha: self.alpha.select(other.alpha, flag),
-            beta: self.beta.select(other.beta, flag),
-            scale: self.scale.select(other.scale, flag),
-            cross: self.cross.select(other.cross, flag),
-        }
+    fn select(self: &var Self, other: &Point, flag: bool) {
+        field.select(&var self.alpha, &other.alpha, flag)
+        field.select(&var self.beta, &other.beta, flag)
+        field.select(&var self.scale, &other.scale, flag)
+        field.select(&var self.cross, &other.cross, flag)
     }
-    pub fn add(self: &Self, other: Point) -> Point {
+    pub fn add(self: &Self, other: &Point, output: &var Point) {
         const left = self.beta.subtract(self.alpha).multiply(other.beta.subtract(other.alpha))
         const right = self.beta.add(self.alpha).multiply(other.beta.add(other.alpha))
         const bend = self.cross.multiply(field.Element.raw(twice)).multiply(other.cross)
@@ -153,14 +165,9 @@ Point : Self {
         const lower = scaled.subtract(bend)
         const upper = scaled.add(bend)
         const total = right.add(left)
-        Point {
-            alpha: delta.multiply(lower),
-            beta: upper.multiply(total),
-            scale: lower.multiply(upper),
-            cross: delta.multiply(total),
-        }
+        write(Factors { delta: &delta, lower: &lower, upper: &upper, total: &total }, output)
     }
-    pub fn double(self: &Self) -> Point {
+    fn double(self: &Self, output: &var Point) {
         const first = self.alpha.square()
         const second = self.beta.square()
         const scaled = self.scale.square()
@@ -170,29 +177,27 @@ Point : Self {
         const delta = total.subtract(mixed)
         const upper = first.subtract(second)
         const lower = pair.add(upper)
-        Point {
-            alpha: delta.multiply(lower),
-            beta: upper.multiply(total),
-            scale: lower.multiply(upper),
-            cross: delta.multiply(total),
-        }
+        write(Factors { delta: &delta, lower: &lower, upper: &upper, total: &total }, output)
     }
-    pub fn clear(self: &Self) -> Point {
-        self.double().double().double()
+    pub fn clear(self: &Self, output: &var Point) {
+        let square = Point.identity()
+        self.double(output)
+        output.double(&var square)
+        square.double(output)
     }
-    pub fn multiply(self: &Self, factor: &[u8; 32]) -> Point {
-        let total = Point.identity()
-        let current = *self
+    pub fn multiply(self: &Self, factor: &[u8; 32], output: &var Point) {
+        *output = Point.identity()
+        let doubled = Point.identity()
         for index in 0..256 {
-            const shift = (index % 8).as<u8>()
-            const bit = ((factor[index / 8] >> shift) & 1).into<u64>()
-            const next = total.add(current)
-            total = total.select(next, bit)
-            current = current.double()
+            const offset = 255 - index
+            const shift = (offset % 8).as<u8>()
+            const bit = (factor[offset / 8] >> shift) & 1
+            output.double(&var doubled)
+            doubled.add(self, output)
+            output.select(&doubled, bit == 0)
         }
-        total
     }
-    pub fn equal(self: &Self, other: Point) -> bool {
+    pub fn equal(self: &Self, other: &Point) -> bool {
         const left = self.alpha.multiply(other.scale)
         const right = other.alpha.multiply(self.scale)
         const upper = self.beta.multiply(other.scale)
@@ -221,12 +226,14 @@ Point : Self {
         const direct = check.equal(upper)
         const turned = check.equal(upper.negate())
         early !direct && !turned => Check { point: empty, valid: false }
-        const root = adjust(base, direct)
+        let root = adjust(base, direct)
         const bytes = root.encode()
         const zeros: [u8; 32] = [0; 32]
         early mask.equal(&bytes, &zeros) && sign == 1 => Check { point: empty, valid: false }
         const parity = (bytes[0] & 1).into<u64>()
-        const alpha = root.select(root.negate(), parity ^ sign)
+        const negative = root.negate()
+        field.select(&var root, &negative, parity != sign)
+        const alpha = root
         const point = Point {
             alpha,
             beta,

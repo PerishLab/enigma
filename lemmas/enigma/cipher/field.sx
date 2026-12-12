@@ -1,26 +1,22 @@
 pub const width: usize = 16
-const modulus: u64 = 0xe100000000000000
-
-struct Element {
-    high: u64
-    low: u64
-}
-
-Element : Copy {}
+const modulus: u64 = 0x87
+const pairs: u64 = 0x5555555555555555
+const quads: u64 = 0x3333333333333333
+const halves: u64 = 0x0f0f0f0f0f0f0f0f
 
 pub struct Hash {
-    key: Element
-    value: Element
+    key: Carry
+    value: Carry
 }
 
-fn load(data: &[u8]) -> Element {
-    let high: u64 = 0
-    let low: u64 = 0
-    for index in 0..8 {
-        high = (high << 8) | data[index].into<u64>()
-        low = (low << 8) | data[index + 8].into<u64>()
-    }
-    Element { high, low }
+fn reflect(word: u64) -> u64 {
+    const pair = ((word >> 1) & pairs) | ((word & pairs) << 1)
+    const quad = ((pair >> 2) & quads) | ((pair & quads) << 2)
+    ((quad >> 4) & halves) | ((quad & halves) << 4)
+}
+
+fn convert(block: u8x16) -> u8x16 {
+    u8x16.words(reflect(block.low()), reflect(block.high()))
 }
 
 pub fn store(word: u64, output: &var [u8]) {
@@ -30,36 +26,31 @@ pub fn store(word: u64, output: &var [u8]) {
     }
 }
 
-fn product(value: Element, key: Element) -> Element {
-    const words: [u64; 2] = [value.high, value.low]
-    let right = key
-    let result = Element { high: 0, low: 0 }
-    for step in 0..128 {
-        const shift = (63 - step % 64).as<u64>()
-        const gate = 0 - ((words[step / 64] >> shift) & 1)
-        result.high = result.high ^ (right.high & gate)
-        result.low = result.low ^ (right.low & gate)
-        const carry = 0 - (right.low & 1)
-        right.low = (right.low >> 1) | (right.high << 63)
-        right.high = (right.high >> 1) ^ (modulus & carry)
-    }
-    result
+fn product(value: u8x16, key: u8x16) -> u8x16 {
+    const low = clmul(value.low(), key.low())
+    const high = clmul(value.high(), key.high())
+    const mixed = clmul(value.low() ^ value.high(), key.low() ^ key.high())
+    const cross = u8x16.words(mixed.low, mixed.high) ^ u8x16.words(low.low, low.high) ^ u8x16.words(high.low, high.high)
+    const lower = clmul(high.low ^ cross.high(), modulus)
+    const upper = clmul(high.high, modulus)
+    const extra = clmul(upper.high, modulus)
+    u8x16.words(low.low ^ lower.low ^ extra.low, low.high ^ cross.low() ^ lower.high ^ upper.low)
 }
 
 Hash : Self {
     pub fn start(raw: &[u8; 16]) -> Hash {
-        Hash {
-            key: load(raw),
-            value: Element { high: 0, low: 0 },
-        }
+        const key = convert(raw.lanes())
+        Hash { key: Carry { low: key.low(), high: key.high() }, value: Carry { low: 0, high: 0 } }
     }
     fn block(self: &var Self, data: &[u8]) {
-        const block = load(data)
-        const high = self.value.high ^ block.high
-        const low = self.value.low ^ block.low
-        const value = product(Element { high, low }, self.key)
-        self.value.high = value.high
-        self.value.low = value.low
+        let bytes: [u8; 16] = [0; 16]
+        for index in 0..width {
+            bytes[index] = data[index]
+        }
+        const value = u8x16.words(self.value.low, self.value.high) ^ convert(bytes.lanes())
+        const result = product(value, u8x16.words(self.key.low, self.key.high))
+        self.value.low = result.low()
+        self.value.high = result.high()
     }
     pub fn padded(self: &var Self, data: &[u8]) {
         const full = data.len() / width * width
@@ -75,9 +66,6 @@ Hash : Self {
         self.block(&tail)
     }
     pub fn finish(self: &Self) -> [u8; 16] {
-        let output: [u8; 16] = [0; 16]
-        store(self.value.high, &var output[..8])
-        store(self.value.low, &var output[8..])
-        output
+        convert(u8x16.words(self.value.low, self.value.high)).bytes()
     }
 }
