@@ -28,7 +28,5 @@ registry = "perish"
 lemmas = ["enigma"]
 
 [release.specs]
-issue = 13
-generation = "28f2623a7978b4e9a1c4b0a030706ded349cd280d3d548c1bbd710de9bfc3de4"
 source = "https://specs.enigma.perish.uk"
-version = "v0.1.0"
+version = "v0.2.0"
