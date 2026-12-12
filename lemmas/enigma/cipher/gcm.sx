@@ -2,19 +2,20 @@ import enigma.cipher.{aes, field, packet}
 import enigma.mask
 
 const ceiling: u64 = 0xfffffffe
-const size: usize = 12
+pub const nonce: usize = 12
+pub const tag: usize = field.width
 
 pub fn fits(aad: usize, length: usize) -> bool {
     const maximum: u64 = 0xffffffffffffffff
     aad.into<u64>() <= (maximum >> 3) && length.into<u64>() <= ceiling * aes.width.into<u64>()
 }
 
-fn counter(nonce: &[u8], number: u32) -> [u8; 16] {
+fn counter(raw: &[u8], number: u32) -> [u8; 16] {
     let block: [u8; 16] = [0; 16]
-    for index in 0..size {
-        block[index] = nonce[index]
+    for index in 0..nonce {
+        block[index] = raw[index]
     }
-    field.store(number.into<u64>(), &var block[size..])
+    field.store(number.into<u64>(), &var block[nonce..])
     block
 }
 
@@ -29,7 +30,7 @@ fn crypt(key: &aes.Key, input: packet.Input, text: packet.Text, output: &var [u8
         early !key.block(&block, &var stream) => false
         for index in 0..aes.width {
             early index == rest => break
-            output[offset + index] = (text.data[offset + index] ^ stream[index]) & text.gate
+            output[offset + index] = pick(text.gate != 0, text.data[offset + index] ^ stream[index], 0)
         }
         early rest <= aes.width => break
         offset += aes.width
@@ -58,9 +59,9 @@ fn authenticate(key: &aes.Key, input: packet.Input, data: &[u8]) -> [u8; 16] {
     code
 }
 
-fn valid(input: packet.Input, data: &[u8], output: usize, tag: usize) -> bool {
-    early input.nonce.len() != size => false
-    data.len() == output && tag == field.width && fits(input.aad.len(), data.len())
+fn valid(input: packet.Input, data: &[u8], output: usize, code: usize) -> bool {
+    early input.nonce.len() != nonce => false
+    data.len() == output && code == tag && fits(input.aad.len(), data.len())
 }
 
 pub fn seal(data: &[u8], input: packet.Input, output: &var [u8], code: &var [u8]) -> bool {

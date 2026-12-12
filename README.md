@@ -1,6 +1,6 @@
 # Enigma
 
-`perish/enigma` 是 Simplex 的现代密码原语和公钥验签 Lemma。密码计算使用纯 `.sx`，操作系统随机字节经 `enigma.entropy` 获取。
+`perish/enigma` 是 Simplex 的现代密码原语和公钥验签 Lemma。从 v0.2.0 起使用 Simplex v0.3.0。密码计算使用纯 `.sx`，操作系统随机字节经 `enigma.entropy` 获取。
 
 ## 模块与时序边界
 
@@ -10,9 +10,21 @@
 | `hash`、`digest` | SHA-256、SHA-512 | 消息长度决定处理块数 |
 | `tag`、`derive` | HMAC 和 HKDF，使用 SHA-256 或 SHA-512 | 密钥、摘要及标签字节使用固定流程，工作量随公开长度变化 |
 | `cipher` | ChaCha20-Poly1305、AES-128-GCM、AES-256-GCM | 密钥与标签比较路径使用固定流程，认证失败时清零输出 |
-| `curve` | X25519 密钥协商及 Ed25519 签名、验签 | 秘密标量运算使用固定步数和掩码，公开输入校验可提前拒绝 |
-| `verify` | ECDSA P-256、RSA-PSS、RSA PKCS#1 v1.5 公钥验签 | 公开输入校验可提前拒绝，P-256 标量乘法使用固定步数和掩码 |
+| `curve` | X25519 密钥协商及 Ed25519 签名、验签 | 秘密标量运算使用固定步数和 `pick` 无分支选择，公开输入校验可提前拒绝 |
+| `verify` | ECDSA P-256、RSA-PSS、RSA PKCS#1 v1.5 公钥验签 | 公开输入校验可提前拒绝，P-256 标量乘法使用固定步数和 `pick` 无分支选择 |
 | `entropy` | 宿主 CSPRNG 字节填充 | 时序由操作系统决定 |
+
+## 定宽字节尺寸
+
+| 模块 | 公开常量 |
+| --- | --- |
+| `enigma.verify.signature` | P-256 的 `coordinate` 和 `scalar` 各 32 字节，`key` 为 65 字节，`signature` 为 64 字节 |
+| `enigma.curve.exchange` | `size` 为 32 字节，适用于 X25519 标量、公钥坐标及共享值 |
+| `enigma.curve.edwards` | `seed`、`key` 和签名标量 `response` 各 32 字节，`signature` 为 64 字节 |
+| `enigma.hash`、`enigma.digest` | `size` 为摘要宽度，`block` 为 SHA-256 或 SHA-512 的分组宽度 |
+| `enigma.cipher.aes` | `width` 为 16 字节分组，`short` 和 `long` 分别为 16 和 32 字节密钥 |
+| `enigma.cipher.chacha` | `width` 为 64 字节分组，`secret` 为 32 字节密钥，`nonce` 为 12 字节 |
+| `enigma.cipher.gcm`、`enigma.cipher.poly` | GCM 的 `nonce` 为 12 字节，GCM 的 `tag` 和 Poly1305 的 `width` 都为 16 字节标签 |
 
 ## 调用
 

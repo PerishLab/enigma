@@ -1,6 +1,8 @@
 import enigma.cipher.packet
 
 pub const width: usize = 64
+pub const secret: usize = 32
+pub const nonce: usize = 12
 const ceiling: u64 = 0xffffffff
 const seed: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
 
@@ -34,9 +36,9 @@ pub fn fits(counter: u32, length: usize) -> bool {
 }
 
 Stream : Self {
-    pub fn start(key: &[u8], nonce: &[u8]) -> Stream {
+    pub fn start(key: &[u8], raw: &[u8]) -> Stream {
         let words: [u32; 16] = [0; 16]
-        early key.len() != 32 || nonce.len() != 12 => Stream { words, valid: false }
+        early key.len() != secret || raw.len() != nonce => Stream { words, valid: false }
         for index in 0..seed.len() {
             words[index] = seed[index]
         }
@@ -44,7 +46,7 @@ Stream : Self {
             words[4 + index] = packet.load(key, index * 4)
         }
         for index in 0..3 {
-            words[13 + index] = packet.load(nonce, index * 4)
+            words[13 + index] = packet.load(raw, index * 4)
         }
         Stream { words, valid: true }
     }
@@ -85,7 +87,7 @@ Stream : Self {
             self.expand(number, &var block)
             for index in 0..width {
                 early index == rest => break
-                output[offset + index] = (text.data[offset + index] ^ block[index]) & text.gate
+                output[offset + index] = pick(text.gate != 0, text.data[offset + index] ^ block[index], 0)
             }
             early rest <= width => break
             offset += width

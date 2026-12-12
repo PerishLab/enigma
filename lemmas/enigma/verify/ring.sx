@@ -3,17 +3,32 @@ import enigma.verify.limb
 pub struct Ring {
     pub modulus: limb.Number
     pub count: usize
-    factor: u32
+    factor: u64
 }
 
-fn factor(word: u32) -> u32 {
-    let root: u32 = 1
-    for _ in 0..5 {
-        const product = (word.into<u64>() * root.into<u64>()).as<u32>()
-        const bias = (limb.radix + 2 - product.into<u64>()).as<u32>()
-        root = (root.into<u64>() * bias.into<u64>()).as<u32>()
+pub view Operands {
+    pub left: &[u64]
+    pub right: &[u64]
+}
+
+pub view Power {
+    pub value: &[u64]
+    pub bits: usize
+}
+
+pub view Target {
+    pub words: &var [u64]
+}
+
+fn factor(word: u64) -> u64 {
+    let root: u64 = 1
+    for _ in 0..6 {
+        const product = word.wide(root).low
+        const two: u64 = 2
+        root = root.wide(two.borrow(product).low).low
     }
-    (limb.radix - root.into<u64>()).as<u32>()
+    const zero: u64 = 0
+    zero.borrow(root).low
 }
 
 Ring : Self {
@@ -21,92 +36,113 @@ Ring : Self {
         const factor = factor(modulus.words[0])
         Ring { modulus, count, factor }
     }
-    pub fn reduce(self: &Self, value: &limb.Number, high: u32) -> limb.Number {
-        let trial = limb.Number.from(0)
-        const borrow = value.subtract(&self.modulus, self.count, &var trial)
-        value.select(&trial, high | (borrow ^ 1), self.count)
+    pub fn reduce(self: &Self, value: &var [u64], high: u64) {
+        const lower = limb.less(&value[..self.count], &self.modulus.words)
+        const flag = (high | (pick(lower, 0, 1))) != 0
+        let borrow: u64 = 0
+        for index in 0..self.count {
+            const adjust = pick(flag, self.modulus.words[index], 0)
+            const word = value[index].borrow(adjust, borrow)
+            value[index] = word.low
+            borrow = word.high
+        }
     }
-    pub fn add(self: &Self, left: &limb.Number, right: &limb.Number) -> limb.Number {
-        let value = limb.Number.from(0)
+    pub fn add(self: &Self, pair: Operands, value: &var [u64]) {
         let carry: u64 = 0
         for index in 0..self.count {
-            const word = left.words[index].into<u64>() + right.words[index].into<u64>() + carry
-            value.words[index] = word.as<u32>()
-            carry = word >> limb.width.into<u64>()
+            const word = pair.left[index].carry(pair.right[index], carry)
+            value[index] = word.low
+            carry = word.high
         }
-        self.reduce(&value, carry.as<u32>())
+        self.reduce(value, carry)
     }
-    pub fn subtract(self: &Self, left: &limb.Number, right: &limb.Number) -> limb.Number {
-        let value = limb.Number.from(0)
-        const borrow = left.subtract(right, self.count, &var value)
-        const mask = limb.limit.as<u32>() * borrow
+    pub fn subtract(self: &Self, pair: Operands, value: &var [u64]) {
+        const borrow = limb.subtract(pair.left, pair.right, self.count, value)
         let carry: u64 = 0
         for index in 0..self.count {
-            const word = value.words[index].into<u64>() + (self.modulus.words[index] & mask).into<u64>() + carry
-            value.words[index] = word.as<u32>()
-            carry = word >> limb.width.into<u64>()
+            const adjust = pick(borrow != 0, self.modulus.words[index], 0)
+            const word = value[index].carry(adjust, carry)
+            value[index] = word.low
+            carry = word.high
         }
-        value
     }
-    fn accumulate(self: &Self, words: &var limb.Number, value: &limb.Number, factor: u32) -> u64 {
-        let carry: u64 = 0
-        for index in 0..self.count {
-            const word = words.words[index].into<u64>() + value.words[index].into<u64>() * factor.into<u64>() + carry
-            words.words[index] = word.as<u32>()
-            carry = word >> limb.width.into<u64>()
-        }
-        carry
-    }
-    fn advance(self: &Self, words: &var limb.Number, top: u64) -> u64 {
-        const factor = (words.words[0].into<u64>() * self.factor.into<u64>()).as<u32>()
-        const carry = self.accumulate(words, &self.modulus, factor)
+    fn advance(self: &Self, words: &var [u64], top: Carry) -> u64 {
+        const factor = words[0].wide(self.factor).low
+        let carry = self.modulus.words[0].wide(factor, words[0]).high
         for index in 1..self.count {
-            words.words[index - 1] = words.words[index]
+            const word = self.modulus.words[index].wide(factor, words[index], carry)
+            words[index - 1] = word.low
+            carry = word.high
         }
-        const high = top + carry
-        words.words[self.count - 1] = high.as<u32>()
-        high >> limb.width.into<u64>()
+        const high = top.low.carry(carry)
+        words[self.count - 1] = high.low
+        top.high + high.high
     }
-    pub fn multiply(self: &Self, left: &limb.Number, right: &limb.Number) -> limb.Number {
-        let value = limb.Number.from(0)
+    pub fn multiply(self: &Self, pair: Operands, value: &var [u64]) {
+        for index in 0..self.count {
+            value[index] = 0
+        }
         let top: u64 = 0
         for index in 0..self.count {
-            top += self.accumulate(&var value, right, left.words[index])
-            top = self.advance(&var value, top)
+            const factor = pair.left[index]
+            let carry: u64 = 0
+            for slot in 0..self.count {
+                const word = pair.right[slot].wide(factor, value[slot], carry)
+                value[slot] = word.low
+                carry = word.high
+            }
+            top = self.advance(value, carry.carry(top))
         }
-        self.reduce(&value, top.as<u32>())
+        self.reduce(value, top)
     }
-    pub fn square(self: &Self, value: &limb.Number) -> limb.Number {
-        self.multiply(value, value)
+    pub fn square(self: &Self, value: &[u64], output: &var [u64]) {
+        self.multiply(Operands { left: value, right: value }, output)
     }
-    pub fn scale(self: &Self, value: &limb.Number) -> limb.Number {
-        let result = *value
+    pub fn double(self: &Self, value: &var [u64]) {
+        let carry: u64 = 0
+        for index in 0..self.count {
+            const prior = value[index]
+            const word = prior.carry(prior, carry)
+            value[index] = word.low
+            carry = word.high
+        }
+        self.reduce(value, carry)
+    }
+    pub fn scale(self: &Self, value: &var [u64]) {
         for _ in 0..self.count * limb.width {
-            result = self.add(&result, &result)
+            self.double(value)
         }
-        result
     }
-    pub fn decode(self: &Self, value: &limb.Number) -> limb.Number {
+    pub fn decode(self: &Self, value: &[u64], output: &var [u64]) {
         const one = limb.Number.from(1)
-        self.multiply(value, &one)
+        self.multiply(Operands { left: value, right: &one.words }, output)
     }
     pub fn contains(self: &Self, value: &limb.Number) -> bool {
-        value.zero(self.count) == 0 && value.less(&self.modulus, self.count)
+        !limb.zero(&value.words[..self.count]) && value.less(&self.modulus, self.count)
     }
-    pub fn power(self: &Self, base: &limb.Number, exponent: &limb.Number, bits: usize) -> limb.Number {
-        const one = limb.Number.from(1)
-        let value = self.scale(&one)
-        for index in 0..bits {
-            const squared = self.square(&value)
-            const product = self.multiply(&squared, base)
-            value = squared.select(&product, exponent.bit(bits - 1 - index), self.count)
+    pub fn power(self: &Self, base: &[u64], exponent: Power, target: Target) {
+        const value = target.words
+        let squared = limb.Number.from(0)
+        let product = limb.Number.from(0)
+        value[0] = 1
+        for index in 1..self.count {
+            value[index] = 0
         }
-        value
+        self.scale(value)
+        for index in 0..exponent.bits {
+            const offset = exponent.bits - index - 1
+            const flag = limb.bit(exponent.value, offset)
+            self.square(value, &var squared.words)
+            self.multiply(Operands { left: &squared.words, right: base }, &var product.words)
+            for slot in 0..self.count {
+                value[slot] = pick(flag, product.words[slot], squared.words[slot])
+            }
+        }
     }
-    pub fn invert(self: &Self, value: &limb.Number) -> limb.Number {
+    pub fn invert(self: &Self, value: &[u64], output: Target) {
         let exponent = limb.Number.from(0)
         const two = limb.Number.from(2)
-        self.modulus.subtract(&two, self.count, &var exponent)
-        self.power(value, &exponent, self.count * limb.width)
+        limb.subtract(&self.modulus.words, &two.words, self.count, &var exponent.words)
+        self.power(value, Power { value: &exponent.words, bits: self.count * limb.width }, output)
     }
 }

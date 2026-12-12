@@ -1,9 +1,11 @@
 import enigma.cipher.packet
-import enigma.mask
 
 pub const width: usize = 16
+pub const short: usize = width
+pub const long: usize = 32
 const modulus: u8 = 0x1b
 const bias: u8 = 0x63
+const units: u64 = 0x0101010101010101
 
 pub struct Key {
     words: [u32; 60]
@@ -11,18 +13,14 @@ pub struct Key {
 }
 
 fn double(byte: u8) -> u8 {
-    (byte << 1) ^ (modulus & mask.mask(byte >> 7))
+    (byte << 1) ^ pick((byte >> 7) != 0, modulus, 0)
 }
 
 fn product(left: u8, right: u8) -> u8 {
-    let value: u8 = 0
-    let factor = left
-    for index in 0..8 {
-        const bit = (right >> index.as<u8>()) & 1
-        value = value ^ (factor & mask.mask(bit))
-        factor = double(factor)
-    }
-    value
+    const raw = clmul(left.into<u64>(), right.into<u64>()).low
+    const fold = clmul(raw >> 8, modulus.into<u64>()).low
+    const extra = clmul(fold >> 8, modulus.into<u64>()).low
+    (raw ^ fold ^ extra).as<u8>()
 }
 
 fn rotate(byte: u8, bits: u8) -> u8 {
@@ -54,29 +52,27 @@ fn transform(word: u32) -> u32 {
     value
 }
 
-fn shift(state: &[u8]) -> [u8; 16] {
-    let next: [u8; 16] = [0; 16]
+fn shift(state: u8x16) -> u8x16 {
+    const rows: [u8; 16] = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]
+    let bytes = state.shuffle(rows.lanes()).bytes()
     for index in 0..width {
-        const row = index % 4
-        const source = (index + row * 4) % width
-        next[index] = substitute(state[source])
+        bytes[index] = substitute(bytes[index])
     }
-    next
+    bytes.lanes()
 }
 
-fn mix(state: &var [u8], offset: usize) {
-    let column: [u8; 4] = [0; 4]
-    let parity: u8 = 0
-    for index in 0..column.len() {
-        const byte = state[offset + index]
-        column[index] = byte
-        parity = parity ^ byte
-    }
-    for index in 0..column.len() {
-        const byte = column[index]
-        const next = column[(index + 1) % column.len()]
-        state[offset + index] = byte ^ parity ^ double(byte ^ next)
-    }
+fn extend(word: u64) -> u64 {
+    const high = (word >> 7) & units
+    ((word & 0x7f7f7f7f7f7f7f7f) << 1) ^ (high * modulus.into<u64>())
+}
+
+fn mix(state: u8x16) -> u8x16 {
+    const opposite: [u8; 16] = [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]
+    const cycle: [u8; 16] = [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]
+    const next = state.shuffle(cycle.lanes())
+    const pair = state ^ next
+    const double = u8x16.words(extend(pair.low()), extend(pair.high()))
+    next ^ pair.shuffle(opposite.lanes()) ^ double
 }
 
 fn change(prior: u32, slot: usize, columns: usize, round: u8) -> u32 {
@@ -106,41 +102,33 @@ fn expand(raw: &[u8], rounds: usize) -> [u32; 60] {
     words
 }
 
+fn pack(words: &[u32], offset: usize) -> u64 {
+    words[offset].into<u64>() | (words[offset + 1].into<u64>() << 32)
+}
+
 Key : Self {
     pub fn start(raw: &[u8]) -> Key {
-        early raw.len() == 16 => Key { words: expand(raw, 10), rounds: 10 }
-        early raw.len() == 32 => Key { words: expand(raw, 14), rounds: 14 }
+        early raw.len() == short => Key { words: expand(raw, 10), rounds: 10 }
+        early raw.len() == long => Key { words: expand(raw, 14), rounds: 14 }
         Key { words: [0; 60], rounds: 0 }
     }
     pub fn ready(self: &Self) -> bool {
         self.rounds != 0
     }
-    fn blend(self: &Self, state: &var [u8], round: usize) {
-        for index in 0..width {
-            const word = self.words[4 * round + index / 4]
-            const shift = (index % 4 * 8).as<u32>()
-            state[index] = state[index] ^ (word >> shift).as<u8>()
-        }
+    fn blend(self: &Self, state: u8x16, round: usize) -> u8x16 {
+        const offset = 4 * round
+        state ^ u8x16.words(pack(&self.words, offset), pack(&self.words, offset + 2))
     }
     pub fn block(self: &Self, data: &[u8], output: &var [u8]) -> bool {
         early !self.ready() || data.len() != width || output.len() != width => false
-        let state: [u8; 16] = [0; 16]
-        for index in 0..width {
-            state[index] = data[index]
-        }
-        self.blend(&var state, 0)
+        let bytes: [u8; 16] = [0; 16]
+        packet.copy(data, &var bytes)
+        let state = self.blend(bytes.lanes(), 0)
         for round in 1..self.rounds {
-            state = shift(&state)
-            for column in 0..4 {
-                mix(&var state, column * 4)
-            }
-            self.blend(&var state, round)
+            state = self.blend(mix(shift(state)), round)
         }
-        state = shift(&state)
-        self.blend(&var state, self.rounds)
-        for index in 0..width {
-            output[index] = state[index]
-        }
+        const result = self.blend(shift(state), self.rounds).bytes()
+        packet.copy(&result, output)
         true
     }
 }

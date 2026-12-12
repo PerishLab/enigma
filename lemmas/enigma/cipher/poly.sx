@@ -51,10 +51,8 @@ fn canonical(value: [u64; 5]) -> [u64; 5] {
         candidate[index] = word & bound
         carry = word >> bits
     }
-    const gate = 0 - carry
-    const keep = 0 - (carry ^ 1)
     for index in 0..clean.len() {
-        clean[index] = (candidate[index] & gate) | (clean[index] & keep)
+        clean[index] = pick(carry != 0, candidate[index], clean[index])
     }
     clean
 }

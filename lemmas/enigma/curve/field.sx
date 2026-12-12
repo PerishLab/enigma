@@ -104,12 +104,15 @@ Element : Self {
         Element.from(0).subtract(*self)
     }
     pub fn multiply(self: &Self, other: Element) -> Element {
-        let limbs: [u64; 16] = [0; 16]
+        let output = Element.from(0)
+        self.compose(&other, &var output)
+        output
+    }
+    pub fn compose(self: &Self, other: &Element, output: &var Element) {
         for index in 0..count {
-            limbs[index] = product(&self.limbs, &other.limbs, index)
+            output.limbs[index] = product(&self.limbs, &other.limbs, index)
         }
-        reduce(&var limbs)
-        Element { limbs }
+        reduce(&var output.limbs)
     }
     pub fn square(self: &Self) -> Element {
         self.multiply(*self)
@@ -153,10 +156,8 @@ Element : Self {
         let trial = clean
         trial[0] += prime
         const over = trim(&var trial)
-        const take = 0 - over
-        const keep = 0 - (over ^ 1)
         for index in 0..count {
-            clean[index] = (trial[index] & take) | (clean[index] & keep)
+            clean[index] = pick(over != 0, trial[index], clean[index])
         }
         let output: [u8; 32] = [0; 32]
         for index in 0..count {
@@ -171,31 +172,34 @@ Element : Self {
         const right = other.encode()
         mask.equal(&left, &right)
     }
-    pub fn select(self: &Self, other: Element, flag: u64) -> Element {
-        const take = 0 - (flag & 1)
-        const keep = 0 - ((flag & 1) ^ 1)
-        let limbs: [u64; 16] = [0; 16]
-        for index in 0..count {
-            limbs[index] = (other.limbs[index] & take) | (self.limbs[index] & keep)
-        }
-        Element { limbs }
-    }
     pub fn swap(self: &var Self, other: &var Element, flag: u64) {
-        const gate = 0 - (flag & 1)
-        for index in 0..count {
-            const diff = gate & (self.limbs[index] ^ other.limbs[index])
-            self.limbs[index] = self.limbs[index] ^ diff
-            other.limbs[index] = other.limbs[index] ^ diff
-        }
+        exchange(self, other, flag)
+    }
+}
+
+pub fn select(target: &var Element, other: &Element, flag: bool) {
+    for index in 0..count {
+        target.limbs[index] = pick(flag, other.limbs[index], target.limbs[index])
+    }
+}
+
+pub fn exchange(left: &var Element, right: &var Element, flag: u64) {
+    const swap = (flag & 1) != 0
+    for index in 0..count {
+        const first = left.limbs[index]
+        const second = right.limbs[index]
+        left.limbs[index] = pick(swap, second, first)
+        right.limbs[index] = pick(swap, first, second)
     }
 }
 
 pub fn clamp(raw: &[u8]) -> [u8; 32] {
     let key: [u8; 32] = [0; 32]
-    for index in 0..32 {
+    const last = key.len() - 1
+    key[0] = raw[0] & 248
+    for index in 1..last {
         key[index] = raw[index]
     }
-    key[0] = key[0] & 248
-    key[31] = (key[31] & 127) | 64
+    key[last] = (raw[last] & 127) | 64
     key
 }
