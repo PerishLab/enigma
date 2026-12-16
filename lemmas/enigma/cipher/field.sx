@@ -1,23 +1,57 @@
 pub const width: usize = 16
-const modulus: u64 = 0x87
-const pairs: u64 = 0x5555555555555555
-const quads: u64 = 0x3333333333333333
-const halves: u64 = 0x0f0f0f0f0f0f0f0f
+
+const reverse: [u8; 32] = [
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+]
+
+const half: [u8; 16] = [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7]
+const modulus: u64 = 0xc200000000000000
+
+pub struct Table {
+    powers: [u64; 16]
+    mixed: [u64; 16]
+}
+
+Table : Copy {}
 
 pub struct Hash {
-    key: Carry
-    value: Carry
+    table: Table
+    low: u64
+    high: u64
 }
 
-fn reflect(word: u64) -> u64 {
-    const pair = ((word >> 1) & pairs) | ((word & pairs) << 1)
-    const quad = ((pair >> 2) & quads) | ((pair & quads) << 2)
-    ((quad >> 4) & halves) | ((quad & halves) << 4)
-}
-
-fn convert(block: u8x16) -> u8x16 {
-    u8x16.words(reflect(block.low()), reflect(block.high()))
-}
+Hash : Copy {}
 
 pub fn store(word: u64, output: &var [u8]) {
     for index in 0..output.len() {
@@ -26,46 +60,161 @@ pub fn store(word: u64, output: &var [u8]) {
     }
 }
 
-fn product(value: u8x16, key: u8x16) -> u8x16 {
-    const low = clmul(value.low(), key.low())
-    const high = clmul(value.high(), key.high())
-    const mixed = clmul(value.low() ^ value.high(), key.low() ^ key.high())
-    const cross = u8x16.words(mixed.low, mixed.high) ^ u8x16.words(low.low, low.high) ^ u8x16.words(high.low, high.high)
-    const lower = clmul(high.low ^ cross.high(), modulus)
-    const upper = clmul(high.high, modulus)
-    const extra = clmul(upper.high, modulus)
-    u8x16.words(low.low ^ lower.low ^ extra.low, low.high ^ cross.low() ^ lower.high ^ upper.low)
+fn scale(value: u64x2) -> u64x2 {
+    const low = value.lane(0)
+    const high = value.lane(1)
+    const carry = high >> 63
+    const mask = 0 - carry
+    const shifted = (low << 1) ^ (mask & 1)
+    const upper = (high << 1) | (low >> 63)
+    const reduced = upper ^ (mask & modulus)
+    u64x2.from([shifted, reduced])
+}
+
+pub fn reduce(low: u64x2, high: u64x2) -> u64x2 {
+    const factor = u64x2.from([modulus, 0])
+    const swap = u8x16.from(&half)
+    const first = low.as<u8x16>().shuffle(swap).as<u64x2>() ^ low.clmul(factor, 0x00)
+    const second = first.as<u8x16>().shuffle(swap).as<u64x2>() ^ first.clmul(factor, 0x00)
+    high ^ second
+}
+
+fn multiply(left: u64x2, right: u64x2) -> u64x2 {
+    const low = left.clmul(right, 0x00)
+    const high = left.clmul(right, 0x11)
+    const middle = left.clmul(right, 0x01) ^ left.clmul(right, 0x10)
+    const zero = u64x2.splat(0)
+    reduce(low ^ zero.zip(middle), high ^ middle.weave(zero))
+}
+
+fn put(table: &var Table, slot: usize, power: u64x2) {
+    const base = slot * 2
+    power.store(&var table.powers, base)
+    const blended = power.lane(0) ^ power.lane(1)
+    table.mixed[base] = blended
+    table.mixed[base + 1] = blended
+}
+
+Table : Self {
+    pub fn start(raw: &[u8; 16]) -> Table {
+        const order = u8x16.load(&reverse, 0)
+        const base = scale(u8x16.from(raw).shuffle(order).as<u64x2>())
+        let table = Table { powers: [0; 16], mixed: [0; 16] }
+        let current = base
+        put(&var table, 7, current)
+        current = multiply(current, base)
+        put(&var table, 6, current)
+        current = multiply(current, base)
+        put(&var table, 5, current)
+        current = multiply(current, base)
+        put(&var table, 4, current)
+        current = multiply(current, base)
+        put(&var table, 3, current)
+        current = multiply(current, base)
+        put(&var table, 2, current)
+        current = multiply(current, base)
+        put(&var table, 1, current)
+        current = multiply(current, base)
+        put(&var table, 0, current)
+        table
+    }
+    pub fn powers(self: &Self) -> &[u64] {
+        &self.powers
+    }
+    pub fn mixed(self: &Self) -> &[u64] {
+        &self.mixed
+    }
 }
 
 Hash : Self {
     pub fn start(raw: &[u8; 16]) -> Hash {
-        const key = convert(raw.lanes())
-        Hash { key: Carry { low: key.low(), high: key.high() }, value: Carry { low: 0, high: 0 } }
+        Hash { table: Table.start(raw), low: 0, high: 0 }
     }
-    fn block(self: &var Self, data: &[u8]) {
-        let bytes: [u8; 16] = [0; 16]
-        for index in 0..width {
-            bytes[index] = data[index]
+    pub fn from(table: &Table) -> Hash {
+        Hash { table: *table, low: 0, high: 0 }
+    }
+    pub fn current(self: &Self) -> u64x2 {
+        u64x2.from([self.low, self.high])
+    }
+    pub fn powers(self: &Self) -> &[u64] {
+        &self.table.powers
+    }
+    pub fn mixed(self: &Self) -> &[u64] {
+        &self.table.mixed
+    }
+    pub fn write(self: &var Self, value: u64x2) {
+        self.low = value.lane(0)
+        self.high = value.lane(1)
+    }
+    pub fn single(self: &var Self, data: &[u8], offset: usize) {
+        const order = u8x16.load(&reverse, 0)
+        const key = u64x2.load(&self.table.powers, 14)
+        const input = u8x16.load(data, offset).shuffle(order).as<u64x2>()
+        const next = multiply(self.current() ^ input, key)
+        self.write(next)
+    }
+    pub fn eight(self: &var Self, data: &[u8], start: usize) -> usize {
+        const order = u8x32.load(&reverse, 0) ^ u8x32.splat(0)
+        let carry: [u64; 4] = [self.low, self.high, 0, 0]
+        let hold: [u64; 12] = [0; 12]
+        let offset = start
+        loop {
+            early offset + 128 > data.len() => break
+            let chunk = u8x32.load(data, offset).shuffle(order).as<u64x4>() ^ u64x4.load(&carry, 0)
+            let key = u64x4.load(&self.table.powers, 0)
+            let low = chunk.clmul(key, 0x00)
+            let high = chunk.clmul(key, 0x11)
+            let middle = (chunk.zip(chunk) ^ chunk.weave(chunk)).clmul(u64x4.load(&self.table.mixed, 0), 0x00)
+            chunk = u8x32.load(data, offset + 32).shuffle(order).as<u64x4>()
+            key = u64x4.load(&self.table.powers, 4)
+            low = low ^ chunk.clmul(key, 0x00)
+            high = high ^ chunk.clmul(key, 0x11)
+            middle = middle ^ (chunk.zip(chunk) ^ chunk.weave(chunk)).clmul(u64x4.load(&self.table.mixed, 4), 0x00)
+            chunk = u8x32.load(data, offset + 64).shuffle(order).as<u64x4>()
+            key = u64x4.load(&self.table.powers, 8)
+            low = low ^ chunk.clmul(key, 0x00)
+            high = high ^ chunk.clmul(key, 0x11)
+            middle = middle ^ (chunk.zip(chunk) ^ chunk.weave(chunk)).clmul(u64x4.load(&self.table.mixed, 8), 0x00)
+            chunk = u8x32.load(data, offset + 96).shuffle(order).as<u64x4>()
+            key = u64x4.load(&self.table.powers, 12)
+            low = low ^ chunk.clmul(key, 0x00)
+            high = high ^ chunk.clmul(key, 0x11)
+            middle = middle ^ (chunk.zip(chunk) ^ chunk.weave(chunk)).clmul(u64x4.load(&self.table.mixed, 12), 0x00)
+            low.store(&var hold, 0)
+            high.store(&var hold, 4)
+            middle.store(&var hold, 8)
+            const lower = u64x2.load(&hold, 0) ^ u64x2.load(&hold, 2)
+            const upper = u64x2.load(&hold, 4) ^ u64x2.load(&hold, 6)
+            const cross = (u64x2.load(&hold, 8) ^ u64x2.load(&hold, 10)) ^ lower ^ upper
+            const zero = u64x2.splat(0)
+            const swap = u8x16.from(&half)
+            const factor = u64x2.from([modulus, 0])
+            const full = lower ^ zero.zip(cross)
+            const top = upper ^ cross.weave(zero)
+            const first = full.as<u8x16>().shuffle(swap).as<u64x2>() ^ full.clmul(factor, 0x00)
+            const second = first.as<u8x16>().shuffle(swap).as<u64x2>() ^ first.clmul(factor, 0x00)
+            const total = top ^ second
+            total.store(&var carry, 0)
+            offset += 128
         }
-        const value = u8x16.words(self.value.low, self.value.high) ^ convert(bytes.lanes())
-        const result = product(value, u8x16.words(self.key.low, self.key.high))
-        self.value.low = result.low()
-        self.value.high = result.high()
+        self.write(u64x2.load(&carry, 0))
+        offset
     }
     pub fn padded(self: &var Self, data: &[u8]) {
-        const full = data.len() / width * width
-        for index in 0..full / width {
-            const offset = index * width
-            self.block(&data[offset..offset + width])
+        let offset = self.eight(data, 0)
+        loop {
+            early offset + width > data.len() => break
+            self.single(data, offset)
+            offset += width
         }
-        early full == data.len()
+        early offset == data.len()
         let tail: [u8; 16] = [0; 16]
-        for index in full..data.len() {
-            tail[index - full] = data[index]
-        }
-        self.block(&tail)
+        const rest = data.len() - offset
+        tail[..rest].copy(&data[offset..])
+        self.single(&tail, 0)
     }
     pub fn finish(self: &Self) -> [u8; 16] {
-        convert(u8x16.words(self.value.low, self.value.high)).bytes()
+        const order = u8x16.load(&reverse, 0)
+        self.current().as<u8x16>().shuffle(order).bytes()
     }
 }

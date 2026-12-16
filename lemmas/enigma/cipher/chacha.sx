@@ -1,4 +1,4 @@
-import enigma.cipher.packet
+import enigma.cipher.{lane, packet}
 
 pub const width: usize = 64
 pub const secret: usize = 32
@@ -11,37 +11,43 @@ pub struct Stream {
     valid: bool
 }
 
-fn rotate(word: u32, bits: u32) -> u32 {
-    (word << bits) | (word >> (32 - bits))
-}
-
-fn quarter(words: &var [u32], column: usize, stride: usize) {
-    const head = column
-    const neck = 4 + (column + stride) % 4
-    const waist = 8 + (column + 2 * stride) % 4
-    const foot = 12 + (column + 3 * stride) % 4
-    words[head] = words[head] + words[neck]
-    words[foot] = rotate(words[foot] ^ words[head], 16)
-    words[waist] = words[waist] + words[foot]
-    words[neck] = rotate(words[neck] ^ words[waist], 12)
-    words[head] = words[head] + words[neck]
-    words[foot] = rotate(words[foot] ^ words[head], 8)
-    words[waist] = words[waist] + words[foot]
-    words[neck] = rotate(words[neck] ^ words[waist], 7)
-}
+Stream : Copy {}
 
 pub fn fits(counter: u32, length: usize) -> bool {
     const blocks = ceiling - counter.into<u64>() + 1
     length.into<u64>() <= blocks * width.into<u64>()
 }
 
+fn store(work: &[u32], offset: usize, buffer: &var [u8]) {
+    for group in 0..4 {
+        for half in 0..2 {
+            const slot = group * 32 + half * 4
+            const place = offset + group * 16 + half * 256
+            const zero = u32x4.load(work, slot)
+            const one = u32x4.load(work, slot + 8)
+            const two = u32x4.load(work, slot + 16)
+            const three = u32x4.load(work, slot + 24)
+            const alpha = zero.zip(one).as<u64x2>()
+            const beta = zero.weave(one).as<u64x2>()
+            const gamma = two.zip(three).as<u64x2>()
+            const delta = two.weave(three).as<u64x2>()
+            let mixed = u8x16.load(buffer, place) ^ alpha.zip(gamma).as<u8x16>()
+            mixed.store(buffer, place)
+            mixed = u8x16.load(buffer, place + 64) ^ alpha.weave(gamma).as<u8x16>()
+            mixed.store(buffer, place + 64)
+            mixed = u8x16.load(buffer, place + 128) ^ beta.zip(delta).as<u8x16>()
+            mixed.store(buffer, place + 128)
+            mixed = u8x16.load(buffer, place + 192) ^ beta.weave(delta).as<u8x16>()
+            mixed.store(buffer, place + 192)
+        }
+    }
+}
+
 Stream : Self {
     pub fn start(key: &[u8], raw: &[u8]) -> Stream {
         let words: [u32; 16] = [0; 16]
         early key.len() != secret || raw.len() != nonce => Stream { words, valid: false }
-        for index in 0..seed.len() {
-            words[index] = seed[index]
-        }
+        words[..4].copy(&seed)
         for index in 0..8 {
             words[4 + index] = packet.load(key, index * 4)
         }
@@ -56,41 +62,232 @@ Stream : Self {
     fn expand(self: &Self, counter: u32, output: &var [u8]) {
         let initial = self.words
         initial[12] = counter
-        let words = initial
-        for round in 0..20 {
-            for column in 0..4 {
-                quarter(&var words, column, round % 2)
+        let work = initial
+        const first = u8x16.from([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3])
+        const second = u8x16.from([8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7])
+        const third = u8x16.from([12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        for _ in 0..10 {
+            let zero = u32x4.load(&work, 0)
+            let one = u32x4.load(&work, 4)
+            let two = u32x4.load(&work, 8)
+            let three = u32x4.load(&work, 12)
+            for step in 0..2 {
+                zero = zero + one
+                three = (three ^ zero).rol(16)
+                two = two + three
+                one = (one ^ two).rol(12)
+                zero = zero + one
+                three = (three ^ zero).rol(8)
+                two = two + three
+                one = (one ^ two).rol(7)
+                one = one.as<u8x16>().shuffle(pick(step == 0, first, third)).as<u32x4>()
+                two = two.as<u8x16>().shuffle(second).as<u32x4>()
+                three = three.as<u8x16>().shuffle(pick(step == 0, third, first)).as<u32x4>()
+            }
+            zero.store(&var work, 0)
+            one.store(&var work, 4)
+            two.store(&var work, 8)
+            three.store(&var work, 12)
+        }
+        for row in 0..4 {
+            const slot = row * 4
+            const sum = u32x4.load(&work, slot) + u32x4.load(&initial, slot)
+            sum.as<u8x16>().store(output, row * 16)
+        }
+    }
+    fn eight(self: &Self, counter: u32, buffer: &var [u8]) -> usize {
+        early buffer.len() < 512 => 0
+        let base: [u32; 128] = [0; 128]
+        for row in 0..16 {
+            const word = self.words[row]
+            for lane in 0..8 {
+                base[row * 8 + lane] = word
             }
         }
-        for index in 0..words.len() {
-            const offset = index * 4
-            const word = words[index] + initial[index]
-            packet.store(word.into<u64>(), &var output[offset..offset + 4])
+        for lane in 0..8 {
+            base[96 + lane] = counter + lane.as<u32>()
         }
+        const step: [u32; 8] = [8; 8]
+        let offset: usize = 0
+        loop {
+            early offset + 512 > buffer.len() => break
+            let work = base
+            for _ in 0..10 {
+                let alpha = u32x8.load(&work, 0)
+                let beta = u32x8.load(&work, 32)
+                let gamma = u32x8.load(&work, 64)
+                let delta = u32x8.load(&work, 96)
+                let north = u32x8.load(&work, 8)
+                let south = u32x8.load(&work, 40)
+                let east = u32x8.load(&work, 72)
+                let west = u32x8.load(&work, 104)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(16)
+                west = (west ^ north).rol(16)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(12)
+                south = (south ^ east).rol(12)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(8)
+                west = (west ^ north).rol(8)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(7)
+                south = (south ^ east).rol(7)
+                alpha.store(&var work, 0)
+                beta.store(&var work, 32)
+                gamma.store(&var work, 64)
+                delta.store(&var work, 96)
+                north.store(&var work, 8)
+                south.store(&var work, 40)
+                east.store(&var work, 72)
+                west.store(&var work, 104)
+                alpha = u32x8.load(&work, 16)
+                beta = u32x8.load(&work, 48)
+                gamma = u32x8.load(&work, 80)
+                delta = u32x8.load(&work, 112)
+                north = u32x8.load(&work, 24)
+                south = u32x8.load(&work, 56)
+                east = u32x8.load(&work, 88)
+                west = u32x8.load(&work, 120)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(16)
+                west = (west ^ north).rol(16)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(12)
+                south = (south ^ east).rol(12)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(8)
+                west = (west ^ north).rol(8)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(7)
+                south = (south ^ east).rol(7)
+                alpha.store(&var work, 16)
+                beta.store(&var work, 48)
+                gamma.store(&var work, 80)
+                delta.store(&var work, 112)
+                north.store(&var work, 24)
+                south.store(&var work, 56)
+                east.store(&var work, 88)
+                west.store(&var work, 120)
+                alpha = u32x8.load(&work, 0)
+                beta = u32x8.load(&work, 40)
+                gamma = u32x8.load(&work, 80)
+                delta = u32x8.load(&work, 120)
+                north = u32x8.load(&work, 8)
+                south = u32x8.load(&work, 48)
+                east = u32x8.load(&work, 88)
+                west = u32x8.load(&work, 96)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(16)
+                west = (west ^ north).rol(16)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(12)
+                south = (south ^ east).rol(12)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(8)
+                west = (west ^ north).rol(8)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(7)
+                south = (south ^ east).rol(7)
+                alpha.store(&var work, 0)
+                beta.store(&var work, 40)
+                gamma.store(&var work, 80)
+                delta.store(&var work, 120)
+                north.store(&var work, 8)
+                south.store(&var work, 48)
+                east.store(&var work, 88)
+                west.store(&var work, 96)
+                alpha = u32x8.load(&work, 16)
+                beta = u32x8.load(&work, 56)
+                gamma = u32x8.load(&work, 64)
+                delta = u32x8.load(&work, 104)
+                north = u32x8.load(&work, 24)
+                south = u32x8.load(&work, 32)
+                east = u32x8.load(&work, 72)
+                west = u32x8.load(&work, 112)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(16)
+                west = (west ^ north).rol(16)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(12)
+                south = (south ^ east).rol(12)
+                alpha = alpha + beta
+                north = north + south
+                delta = (delta ^ alpha).rol(8)
+                west = (west ^ north).rol(8)
+                gamma = gamma + delta
+                east = east + west
+                beta = (beta ^ gamma).rol(7)
+                south = (south ^ east).rol(7)
+                alpha.store(&var work, 16)
+                beta.store(&var work, 56)
+                gamma.store(&var work, 64)
+                delta.store(&var work, 104)
+                north.store(&var work, 24)
+                south.store(&var work, 32)
+                east.store(&var work, 72)
+                west.store(&var work, 112)
+            }
+            for row in 0..16 {
+                const slot = row * 8
+                const sum = u32x8.load(&work, slot) + u32x8.load(&base, slot)
+                sum.store(&var work, slot)
+            }
+            store(&work, offset, buffer)
+            const next = u32x8.load(&base, 96) + u32x8.load(&step, 0)
+            next.store(&var base, 96)
+            offset += 512
+        }
+        offset
     }
     pub fn block(self: &Self, counter: u32, output: &var [u8]) -> bool {
         early !self.valid || output.len() != width => false
         self.expand(counter, output)
         true
     }
-    pub fn apply(self: &Self, counter: u32, data: &[u8], output: &var [u8]) -> bool {
-        self.crypt(counter, packet.Text { data, gate: 0xff }, output)
-    }
-    pub fn crypt(self: &Self, counter: u32, text: packet.Text, output: &var [u8]) -> bool {
-        early !self.valid || text.data.len() != output.len() || !fits(counter, output.len()) => false
+    pub fn stream(self: &Self, counter: u32, buffer: &var [u8]) -> bool {
+        early !self.valid || !fits(counter, buffer.len()) => false
+        let offset = self.eight(counter, buffer)
+        offset += lane.four(&self.words, counter + (offset / width).as<u32>(), &var buffer[offset..])
         let block: [u8; 64] = [0; 64]
-        let offset: usize = 0
         loop {
-            const rest = output.len() - offset
+            const rest = buffer.len() - offset
             early rest == 0 => break
             const number = counter + (offset / width).as<u32>()
             self.expand(number, &var block)
             for index in 0..width {
                 early index == rest => break
-                output[offset + index] = pick(text.gate != 0, text.data[offset + index] ^ block[index], 0)
+                buffer[offset + index] = buffer[offset + index] ^ block[index]
             }
             early rest <= width => break
             offset += width
+        }
+        true
+    }
+    pub fn apply(self: &Self, counter: u32, data: &[u8], output: &var [u8]) -> bool {
+        early !self.valid || data.len() != output.len() || !fits(counter, output.len()) => false
+        output.copy(data)
+        self.stream(counter, output)
+    }
+    pub fn crypt(self: &Self, counter: u32, text: packet.Text, output: &var [u8]) -> bool {
+        early !self.apply(counter, text.data, output) => false
+        const keep = text.gate != 0
+        for index in 0..output.len() {
+            output[index] = pick(keep, output[index], 0)
         }
         true
     }

@@ -1,0 +1,276 @@
+import enigma.cipher.field
+
+const reverse: [u8; 32] = [
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+]
+
+const flip: [u8; 32] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    15,
+    14,
+    13,
+    12,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    15,
+    14,
+    13,
+    12,
+]
+
+const half: [u8; 16] = [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7]
+const modulus: u64 = 0xc200000000000000
+
+pub fn expand(keys: &[u8; 240], count: usize, broad: &var [u8; 480]) {
+    for round in 0..count {
+        const source = round * 16
+        const target = round * 32
+        broad[target..target + 16].copy(&keys[source..source + 16])
+        broad[target + 16..target + 32].copy(&keys[source..source + 16])
+    }
+}
+
+pub fn seed(raw: &[u8], keys: &[u8]) -> [u8; 32] {
+    let base: [u8; 32] = [0; 32]
+    base[..12].copy(&raw[..12])
+    base[16..28].copy(&raw[..12])
+    const mixed = u8x32.load(&base, 0) ^ u8x32.load(keys, 0)
+    mixed.store(&var base, 0)
+    base
+}
+
+pub fn stream(keys: &[u8; 240], raw: &[u8], buffer: &var [u8]) -> usize {
+    early buffer.len() < 128 => 0
+    let broad: [u8; 480] = [0; 480]
+    expand(keys, 11, &var broad)
+    const base = seed(raw, &broad)
+    const step: [u32; 8] = [0, 0, 0, 2, 0, 0, 0, 2]
+    let track: [u32; 8] = [0, 0, 0, 2, 0, 0, 0, 3]
+    let offset: usize = 0
+    loop {
+        early offset + 128 > buffer.len() => break
+        const origin = u8x32.load(&base, 0)
+        const order = u8x32.load(&flip, 0)
+        const plus = u32x8.load(&step, 0)
+        let number = u32x8.load(&track, 0)
+        let alpha = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        let beta = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        let gamma = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        let delta = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        number.store(&var track, 0)
+        for index in 1..10 {
+            const round = u8x32.load(&broad, index * 32)
+            alpha = alpha.aesround(round)
+            beta = beta.aesround(round)
+            gamma = gamma.aesround(round)
+            delta = delta.aesround(round)
+        }
+        const final = u8x32.load(&broad, 320)
+        alpha = alpha.aeslast(final) ^ u8x32.load(buffer, offset)
+        beta = beta.aeslast(final) ^ u8x32.load(buffer, offset + 32)
+        gamma = gamma.aeslast(final) ^ u8x32.load(buffer, offset + 64)
+        delta = delta.aeslast(final) ^ u8x32.load(buffer, offset + 96)
+        alpha.store(buffer, offset)
+        beta.store(buffer, offset + 32)
+        gamma.store(buffer, offset + 64)
+        delta.store(buffer, offset + 96)
+        offset += 128
+    }
+    offset
+}
+
+pub fn short(keys: &[u8; 240], raw: &[u8], buffer: &var [u8], hash: &var field.Hash) -> usize {
+    early buffer.len() < 128 => 0
+    let broad: [u8; 480] = [0; 480]
+    expand(keys, 11, &var broad)
+    const base = seed(raw, &broad)
+    stream(keys, raw, &var buffer[..128])
+    const powers = hash.powers()
+    const mixed = hash.mixed()
+    const step: [u32; 8] = [0, 0, 0, 2, 0, 0, 0, 2]
+    let track: [u32; 8] = [0, 0, 0, 10, 0, 0, 0, 11]
+    const current = hash.current()
+    let carry: [u64; 4] = [current.lane(0), current.lane(1), 0, 0]
+    let hold: [u64; 12] = [0; 12]
+    let offset: usize = 128
+    loop {
+        early offset + 128 > buffer.len() => break
+        const origin = u8x32.load(&base, 0)
+        const order = u8x32.load(&flip, 0)
+        const plus = u32x8.load(&step, 0)
+        let number = u32x8.load(&track, 0)
+        let alpha = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        let beta = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        let gamma = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        let delta = origin ^ number.as<u8x32>().shuffle(order)
+        number = number + plus
+        number.store(&var track, 0)
+        const back = offset - 128
+        let chunk = u8x32.load(buffer, back).shuffle(u8x32.load(&reverse, 0)).as<u64x4>() ^ u64x4.load(&carry, 0)
+        let power = u64x4.load(powers, 0)
+        chunk.clmul(power, 0x00).store(&var hold, 0)
+        chunk.clmul(power, 0x11).store(&var hold, 4)
+        chunk = chunk.zip(chunk) ^ chunk.weave(chunk)
+        power = u64x4.load(mixed, 0)
+        chunk.clmul(power, 0x00).store(&var hold, 8)
+        let round = u8x32.load(&broad, 32)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        round = u8x32.load(&broad, 64)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        chunk = u8x32.load(buffer, back + 32).shuffle(u8x32.load(&reverse, 0)).as<u64x4>()
+        power = u64x4.load(powers, 4)
+        let part = u64x4.load(&hold, 0) ^ chunk.clmul(power, 0x00)
+        part.store(&var hold, 0)
+        part = u64x4.load(&hold, 4) ^ chunk.clmul(power, 0x11)
+        part.store(&var hold, 4)
+        chunk = chunk.zip(chunk) ^ chunk.weave(chunk)
+        power = u64x4.load(mixed, 4)
+        part = u64x4.load(&hold, 8) ^ chunk.clmul(power, 0x00)
+        part.store(&var hold, 8)
+        round = u8x32.load(&broad, 96)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        round = u8x32.load(&broad, 128)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        chunk = u8x32.load(buffer, back + 64).shuffle(u8x32.load(&reverse, 0)).as<u64x4>()
+        power = u64x4.load(powers, 8)
+        part = u64x4.load(&hold, 0) ^ chunk.clmul(power, 0x00)
+        part.store(&var hold, 0)
+        part = u64x4.load(&hold, 4) ^ chunk.clmul(power, 0x11)
+        part.store(&var hold, 4)
+        chunk = chunk.zip(chunk) ^ chunk.weave(chunk)
+        power = u64x4.load(mixed, 8)
+        part = u64x4.load(&hold, 8) ^ chunk.clmul(power, 0x00)
+        part.store(&var hold, 8)
+        round = u8x32.load(&broad, 160)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        round = u8x32.load(&broad, 192)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        chunk = u8x32.load(buffer, back + 96).shuffle(u8x32.load(&reverse, 0)).as<u64x4>()
+        power = u64x4.load(powers, 12)
+        part = u64x4.load(&hold, 0) ^ chunk.clmul(power, 0x00)
+        part.store(&var hold, 0)
+        part = u64x4.load(&hold, 4) ^ chunk.clmul(power, 0x11)
+        part.store(&var hold, 4)
+        chunk = chunk.zip(chunk) ^ chunk.weave(chunk)
+        power = u64x4.load(mixed, 12)
+        part = u64x4.load(&hold, 8) ^ chunk.clmul(power, 0x00)
+        part.store(&var hold, 8)
+        round = u8x32.load(&broad, 224)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        round = u8x32.load(&broad, 256)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        round = u8x32.load(&broad, 288)
+        alpha = alpha.aesround(round)
+        beta = beta.aesround(round)
+        gamma = gamma.aesround(round)
+        delta = delta.aesround(round)
+        round = u8x32.load(&broad, 320)
+        alpha = alpha.aeslast(round) ^ u8x32.load(buffer, offset)
+        beta = beta.aeslast(round) ^ u8x32.load(buffer, offset + 32)
+        gamma = gamma.aeslast(round) ^ u8x32.load(buffer, offset + 64)
+        delta = delta.aeslast(round) ^ u8x32.load(buffer, offset + 96)
+        alpha.store(buffer, offset)
+        beta.store(buffer, offset + 32)
+        gamma.store(buffer, offset + 64)
+        delta.store(buffer, offset + 96)
+        const lower = u64x2.load(&hold, 0) ^ u64x2.load(&hold, 2)
+        const upper = u64x2.load(&hold, 4) ^ u64x2.load(&hold, 6)
+        const cross = (u64x2.load(&hold, 8) ^ u64x2.load(&hold, 10)) ^ lower ^ upper
+        const zero = u64x2.splat(0)
+        const swap = u8x16.from(&half)
+        const factor = u64x2.from([modulus, 0])
+        const full = lower ^ zero.zip(cross)
+        const top = upper ^ cross.weave(zero)
+        const first = full.as<u8x16>().shuffle(swap).as<u64x2>() ^ full.clmul(factor, 0x00)
+        const second = first.as<u8x16>().shuffle(swap).as<u64x2>() ^ first.clmul(factor, 0x00)
+        const total = top ^ second
+        total.store(&var carry, 0)
+        offset += 128
+    }
+    hash.write(u64x2.load(&carry, 0))
+    hash.eight(buffer, offset - 128)
+    offset
+}

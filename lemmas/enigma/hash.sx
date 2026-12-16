@@ -1,19 +1,8 @@
 pub const size: usize = 32
 pub const block: usize = 64
+const swap: [u8; 16] = [3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12]
 
-struct Bank {
-    alpha: u32
-    beta: u32
-    gamma: u32
-    delta: u32
-}
-
-struct Core {
-    head: Bank
-    tail: Bank
-}
-
-const seed: [u32; 8] = [
+const initial: [u32; 8] = [
     0x6a09e667,
     0xbb67ae85,
     0x3c6ef372,
@@ -24,7 +13,7 @@ const seed: [u32; 8] = [
     0x5be0cd19,
 ]
 
-const table: [u32; 64] = [
+const keys: [u32; 64] = [
     0x428a2f98,
     0x71374491,
     0xb5c0fbcf,
@@ -91,137 +80,176 @@ const table: [u32; 64] = [
     0xc67178f2,
 ]
 
+pub struct Seed {
+    bytes: [u8; 32]
+}
+
+Seed : Copy {}
+
 pub struct Hash {
-    core: Core
+    state: [u8; 32]
     buffer: [u8; 64]
     used: usize
     total: u64
 }
 
-fn rotate(word: u32, bits: u32) -> u32 {
-    (word >> bits) | (word << (32 - bits))
-}
-
-fn load(data: &[u8], offset: usize) -> u32 {
-    let value: u32 = 0
-    for step in 0..4 {
-        value = (value << 8) | data[offset + step].into<u32>()
-    }
-    value
-}
+Hash : Copy {}
 
 fn store(word: u32, output: &var [u8], offset: usize) {
-    for step in 0..4 {
-        const shift = ((3 - step) * 8).as<u32>()
-        output[offset + step] = ((word >> shift) & 0xff).as<u8>()
-    }
-}
-
-fn schedule(words: &[u32], index: usize) -> u32 {
-    const oldest = index - 16
-    const prior = index - 15
-    const middle = index - 7
-    const near = index - 2
-    const left = rotate(words[prior], 7) ^ rotate(words[prior], 18) ^ (words[prior] >> 3)
-    const right = rotate(words[near], 17) ^ rotate(words[near], 19) ^ (words[near] >> 10)
-    words[oldest] + left + words[middle] + right
-}
-
-fn bank(offset: usize) -> Bank {
-    const one = offset
-    const two = offset + 1
-    const three = offset + 2
-    const four = offset + 3
-    Bank {
-        alpha: seed[one],
-        beta: seed[two],
-        gamma: seed[three],
-        delta: seed[four],
-    }
+    const bytes = word.big()
+    output[offset..offset + 4].copy(&bytes)
 }
 
 Hash : Self {
     pub fn start() -> Hash {
-        Hash {
-            core: Core { head: bank(0), tail: bank(4) },
-            buffer: [0; 64],
-            used: 0,
-            total: 0,
-        }
+        let state: [u8; 32] = [0; 32]
+        u32x4.load(&initial, 0).as<u8x16>().store(&var state, 0)
+        u32x4.load(&initial, 4).as<u8x16>().store(&var state, 16)
+        Hash { state, buffer: [0; 64], used: 0, total: 0 }
+    }
+    pub fn from(seed: Seed, total: u64) -> Hash {
+        Hash { state: seed.bytes, buffer: [0; 64], used: 0, total }
+    }
+    fn drain(self: &var Self, data: &[u8]) -> usize {
+        early self.used == 0 => 0
+        const need = block - self.used
+        const take = pick(data.len() < need, data.len(), need)
+        self.buffer[self.used..self.used + take].copy(&data[..take])
+        self.used += take
+        early self.used < block => take
+        const saved = self.buffer
+        self.blocks(&saved, 0)
+        self.used = 0
+        take
     }
     pub fn update(self: &var Self, data: &[u8]) {
         self.total = self.total + (data.len().into<u64>() << 3)
-        for index in 0..data.len() {
-            self.buffer[self.used] = data[index]
-            self.used = self.used + 1
-            early self.used < block => continue
-            self.compress()
-            self.used = 0
-        }
+        const start = self.drain(data)
+        const offset = self.blocks(data, start)
+        const rest = data.len() - offset
+        early rest == 0
+        self.buffer[..rest].copy(&data[offset..])
+        self.used = rest
     }
     fn flush(self: &var Self) {
-        early self.used <= 56
-        for index in self.used..block {
-            self.buffer[index] = 0
-        }
-        self.compress()
+        const limit: usize = 56
+        early self.used <= limit
+        self.buffer[self.used..].fill(0)
+        const saved = self.buffer
+        self.blocks(&saved, 0)
         self.used = 0
     }
     pub fn finish(self: &var Self) -> [u8; 32] {
-        self.buffer[self.used] = 0x80
+        const limit: usize = 56
+        const mark: u8 = 0x80
+        self.buffer[self.used] = mark
         self.used = self.used + 1
         self.flush()
-        for index in self.used..56 {
-            self.buffer[index] = 0
-        }
-        store((self.total >> 32).as<u32>(), &var self.buffer, 56)
-        store((self.total & 0xffffffff).as<u32>(), &var self.buffer, 60)
-        self.compress()
+        self.buffer[self.used..limit].fill(0)
+        store((self.total >> 32).as<u32>(), &var self.buffer, limit)
+        store((self.total & 0xffffffff).as<u32>(), &var self.buffer, limit + 4)
+        const saved = self.buffer
+        self.blocks(&saved, 0)
         let result: [u8; 32] = [0; 32]
-        store(self.core.head.alpha, &var result, 0)
-        store(self.core.head.beta, &var result, 4)
-        store(self.core.head.gamma, &var result, 8)
-        store(self.core.head.delta, &var result, 12)
-        store(self.core.tail.alpha, &var result, 16)
-        store(self.core.tail.beta, &var result, 20)
-        store(self.core.tail.gamma, &var result, 24)
-        store(self.core.tail.delta, &var result, 28)
+        const order = u8x16.from(&swap)
+        u8x16.load(&self.state, 0).shuffle(order).store(&var result, 0)
+        u8x16.load(&self.state, 16).shuffle(order).store(&var result, 16)
         result
     }
-    fn compress(self: &var Self) {
-        let words: [u32; 64] = [0; 64]
-        for index in 0..16 {
-            words[index] = load(&self.buffer, index * 4)
+    fn blocks(self: &var Self, data: &[u8], start: usize) -> usize {
+        let offset = start
+        loop {
+            early offset + block > data.len() => break
+            const order = u8x16.from(&swap)
+            let first = u8x16.load(data, offset).shuffle(order).as<u32x4>()
+            let second = u8x16.load(data, offset + 16).shuffle(order).as<u32x4>()
+            let third = u8x16.load(data, offset + 32).shuffle(order).as<u32x4>()
+            let fourth = u8x16.load(data, offset + 48).shuffle(order).as<u32x4>()
+            let head = u8x16.load(&self.state, 0).as<u32x4>()
+            let tail = u8x16.load(&self.state, 16).as<u32x4>()
+            let sum = first + u32x4.load(&keys, 0)
+            let next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            first = first.sha256su(second, third, fourth)
+            sum = second + u32x4.load(&keys, 4)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            second = second.sha256su(third, fourth, first)
+            sum = third + u32x4.load(&keys, 8)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            third = third.sha256su(fourth, first, second)
+            sum = fourth + u32x4.load(&keys, 12)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            fourth = fourth.sha256su(first, second, third)
+            sum = first + u32x4.load(&keys, 16)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            first = first.sha256su(second, third, fourth)
+            sum = second + u32x4.load(&keys, 20)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            second = second.sha256su(third, fourth, first)
+            sum = third + u32x4.load(&keys, 24)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            third = third.sha256su(fourth, first, second)
+            sum = fourth + u32x4.load(&keys, 28)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            fourth = fourth.sha256su(first, second, third)
+            sum = first + u32x4.load(&keys, 32)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            first = first.sha256su(second, third, fourth)
+            sum = second + u32x4.load(&keys, 36)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            second = second.sha256su(third, fourth, first)
+            sum = third + u32x4.load(&keys, 40)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            third = third.sha256su(fourth, first, second)
+            sum = fourth + u32x4.load(&keys, 44)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            fourth = fourth.sha256su(first, second, third)
+            sum = first + u32x4.load(&keys, 48)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            sum = second + u32x4.load(&keys, 52)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            sum = third + u32x4.load(&keys, 56)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            sum = fourth + u32x4.load(&keys, 60)
+            next = head.sha256h(tail, sum)
+            tail = tail.sha256h2(head, sum)
+            head = next
+            const upper = u8x16.load(&self.state, 0).as<u32x4>() + head
+            const lower = u8x16.load(&self.state, 16).as<u32x4>() + tail
+            upper.as<u8x16>().store(&var self.state, 0)
+            lower.as<u8x16>().store(&var self.state, 16)
+            offset += block
         }
-        for index in 16..64 {
-            words[index] = schedule(&words, index)
-        }
-        let head = self.core.head
-        let tail = self.core.tail
-        for round in 0..64 {
-            const spin = rotate(tail.alpha, 6) ^ rotate(tail.alpha, 11) ^ rotate(tail.alpha, 25)
-            const choose = (tail.alpha & tail.beta) ^ ((tail.alpha ^ 0xffffffff) & tail.gamma)
-            const mixed = tail.delta + spin + choose + table[round] + words[round]
-            const twist = rotate(head.alpha, 2) ^ rotate(head.alpha, 13) ^ rotate(head.alpha, 22)
-            const major = (head.alpha & head.beta) ^ (head.alpha & head.gamma) ^ (head.beta & head.gamma)
-            const extra = twist + major
-            tail.delta = tail.gamma
-            tail.gamma = tail.beta
-            tail.beta = tail.alpha
-            tail.alpha = head.delta + mixed
-            head.delta = head.gamma
-            head.gamma = head.beta
-            head.beta = head.alpha
-            head.alpha = mixed + extra
-        }
-        self.core.head.alpha = self.core.head.alpha + head.alpha
-        self.core.head.beta = self.core.head.beta + head.beta
-        self.core.head.gamma = self.core.head.gamma + head.gamma
-        self.core.head.delta = self.core.head.delta + head.delta
-        self.core.tail.alpha = self.core.tail.alpha + tail.alpha
-        self.core.tail.beta = self.core.tail.beta + tail.beta
-        self.core.tail.gamma = self.core.tail.gamma + tail.gamma
-        self.core.tail.delta = self.core.tail.delta + tail.delta
+        offset
     }
 }
 
@@ -229,4 +257,29 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     let state = Hash.start()
     state.update(data)
     state.finish()
+}
+
+pub fn seed(chunk: &[u8; 64]) -> Seed {
+    let runner = Hash.start()
+    runner.blocks(chunk, 0)
+    Seed { bytes: runner.state }
+}
+
+pub fn single(origin: Seed, chunk: &[u8; 64]) -> [u8; 32] {
+    let runner = Hash.from(origin, 512)
+    runner.blocks(chunk, 0)
+    let result: [u8; 32] = [0; 32]
+    const order = u8x16.from(&swap)
+    u8x16.load(&runner.state, 0).shuffle(order).store(&var result, 0)
+    u8x16.load(&runner.state, 16).shuffle(order).store(&var result, 16)
+    result
+}
+
+pub fn seal(origin: Seed, data: &[u8; 32]) -> [u8; 32] {
+    let pad: [u8; 64] = [0; 64]
+    pad[..size].copy(data)
+    pad[size] = 0x80
+    const bits: u32 = 768
+    store(bits, &var pad, 60)
+    single(origin, &pad)
 }

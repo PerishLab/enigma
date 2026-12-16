@@ -19,70 +19,89 @@ pub view Parts {
 Parts : Copy {}
 
 pub struct Short {
-    pad: [u8; 64]
+    inside: hash.Seed
+    outside: hash.Seed
 }
 
+Short : Copy {}
+
 pub struct Long {
-    pad: [u8; 128]
+    inside: digest.Seed
+    outside: digest.Seed
 }
+
+Long : Copy {}
 
 fn shrink(key: &[u8]) -> [u8; 64] {
     let block: [u8; 64] = [0; 64]
     const reduced = hash.digest(key)
-    for index in 0..hash.size {
-        block[index] = reduced[index]
-    }
+    block[..hash.size].copy(&reduced)
     block
 }
 
 fn narrow(key: &[u8]) -> [u8; 64] {
     early key.len() > hash.block => shrink(key)
     let block: [u8; 64] = [0; 64]
-    for index in 0..key.len() {
-        block[index] = key[index]
-    }
+    block[..key.len()].copy(key)
     block
 }
 
 fn shorten(key: &[u8]) -> [u8; 128] {
     let block: [u8; 128] = [0; 128]
     const reduced = digest.digest(key)
-    for index in 0..digest.size {
-        block[index] = reduced[index]
-    }
+    block[..digest.size].copy(&reduced)
     block
 }
 
 fn wide(key: &[u8]) -> [u8; 128] {
     early key.len() > digest.block => shorten(key)
     let block: [u8; 128] = [0; 128]
-    for index in 0..key.len() {
-        block[index] = key[index]
-    }
+    block[..key.len()].copy(key)
     block
+}
+
+fn xor(source: &[u8], byte: u8, output: &var [u8]) {
+    const pattern = u8x16.splat(byte)
+    let offset: usize = 0
+    loop {
+        early offset >= source.len() => break
+        const mixed = u8x16.load(source, offset) ^ pattern
+        mixed.store(output, offset)
+        offset += 16
+    }
 }
 
 Short : Self {
     pub fn start(key: &[u8]) -> Short {
-        Short { pad: narrow(key) }
-    }
-    pub fn parts(self: &Self, parts: Parts) -> [u8; 32] {
+        const pad = narrow(key)
         let lower: [u8; 64] = [0; 64]
         let upper: [u8; 64] = [0; 64]
-        for index in 0..hash.block {
-            lower[index] = self.pad[index] ^ inner
-            upper[index] = self.pad[index] ^ outer
-        }
-        let inside = hash.Hash.start()
-        inside.update(&lower)
-        inside.update(parts.head)
-        inside.update(parts.body)
-        inside.update(parts.tail)
-        const sum = inside.finish()
-        let outside = hash.Hash.start()
-        outside.update(&upper)
-        outside.update(&sum)
-        outside.finish()
+        xor(&pad, inner, &var lower)
+        xor(&pad, outer, &var upper)
+        Short { inside: hash.seed(&lower), outside: hash.seed(&upper) }
+    }
+    fn fast(self: &Self, parts: Parts, total: usize) -> [u8; 32] {
+        let block: [u8; 64] = [0; 64]
+        const first = parts.head.len()
+        const second = first + parts.body.len()
+        block[..first].copy(parts.head)
+        block[first..second].copy(parts.body)
+        block[second..total].copy(parts.tail)
+        block[total] = 0x80
+        const bits = (512 + total * 8).as<u32>().big()
+        block[60..64].copy(&bits)
+        const sum = hash.single(self.inside, &block)
+        hash.seal(self.outside, &sum)
+    }
+    pub fn parts(self: &Self, parts: Parts) -> [u8; 32] {
+        const total = parts.head.len() + parts.body.len() + parts.tail.len()
+        early total < 56 => self.fast(parts, total)
+        let runner = hash.Hash.from(self.inside, 512)
+        runner.update(parts.head)
+        runner.update(parts.body)
+        runner.update(parts.tail)
+        const sum = runner.finish()
+        hash.seal(self.outside, &sum)
     }
     pub fn sign(self: &Self, data: &[u8]) -> [u8; 32] {
         const empty: [u8; 0] = []
@@ -100,25 +119,22 @@ Short : Self {
 
 Long : Self {
     pub fn start(key: &[u8]) -> Long {
-        Long { pad: wide(key) }
-    }
-    pub fn parts(self: &Self, parts: Parts) -> [u8; 64] {
+        const pad = wide(key)
         let lower: [u8; 128] = [0; 128]
         let upper: [u8; 128] = [0; 128]
-        for index in 0..digest.block {
-            lower[index] = self.pad[index] ^ inner
-            upper[index] = self.pad[index] ^ outer
-        }
-        let inside = digest.Digest.start()
-        inside.update(&lower)
-        inside.update(parts.head)
-        inside.update(parts.body)
-        inside.update(parts.tail)
-        const sum = inside.finish()
-        let outside = digest.Digest.start()
-        outside.update(&upper)
-        outside.update(&sum)
-        outside.finish()
+        xor(&pad, inner, &var lower)
+        xor(&pad, outer, &var upper)
+        Long { inside: digest.seed(&lower), outside: digest.seed(&upper) }
+    }
+    pub fn parts(self: &Self, parts: Parts) -> [u8; 64] {
+        let runner = digest.Digest.from(self.inside, 1024)
+        runner.update(parts.head)
+        runner.update(parts.body)
+        runner.update(parts.tail)
+        const sum = runner.finish()
+        let finish = digest.Digest.from(self.outside, 1024)
+        finish.update(&sum)
+        finish.finish()
     }
     pub fn sign(self: &Self, data: &[u8]) -> [u8; 64] {
         const empty: [u8; 0] = []

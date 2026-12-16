@@ -10,8 +10,8 @@
 
 Enigma（正式封域 / Standing Bailiwick，`Project #19 · Simplex · Wenzi / Enigma / Wangluo`）拥有面向纯 `.sx` 的现代密码原语与服务端证书公钥验签 Lemma `perish/enigma`。根 `simplex.toml`（`simplex.workspace/v1`）声明 `lemmas/enigma` 成员；外部单元测试规格归档于 `https://specs.enigma.perish.uk`，公开源码包与机械印章经 Wharf 受控发布至 `https://simplex.perish.uk/perish/enigma/<x.y.z>/<channel>/{source.tar, seal.toml}`，发行元数据归档于 `https://releases.enigma.perish.uk`。
 
-- `mask` 提供恒定时间掩码与等长字节比较。`hash` 和 `digest` 分别提供 SHA-256 和 SHA-512。`tag` 提供 HMAC，`derive` 提供 HKDF。
-- `cipher` 提供 ChaCha20-Poly1305、AES-128-GCM 和 AES-256-GCM。认证失败时拒绝并清零输出。
+- `mask` 提供恒定时间掩码与等长字节比较。`hash` 和 `digest` 分别提供 SHA-256、SHA-512 与 4 路并行 `digest.quad`。`tag` 提供缓存中间态的 HMAC，`derive` 提供 HKDF。
+- `cipher` 提供 ChaCha20-Poly1305、AES-128-GCM 和 AES-256-GCM，除兼容 `seal`/`open` 外，在 `aead` 与 `gcm` 模块均提供自由函数 `protect(buffer: &var [u8], input: packet.Input, code: &var [u8]) -> bool`、`recover(buffer: &var [u8], input: packet.Input, code: packet.Tag) -> bool`（经 `packet.Tag { bytes: &[u8] }` 接收动态标签切片）及可复用 `Cipher`（`protect`/`recover` 接收 `packet.Nonce` 与切片标签）。认证失败时与成功路径等量处理并恒定时间清零输出。
 - `curve` 提供 X25519 密钥协商和 Ed25519 签名与验签，并校验相应的异常点输入。
 - `verify` 提供传输层握手所需的 ECDSA P-256、RSA-PSS 和严格 DER RSA PKCS#1 v1.5 公钥验签。
 - `entropy` 是语言内建宿主随机源的唯一封装，向调用方转发填充结果或宿主错误。

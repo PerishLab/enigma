@@ -1,0 +1,170 @@
+pub fn four(words: &[u32; 16], counter: u32, buffer: &var [u8]) -> usize {
+    early buffer.len() < 256 => 0
+    let base: [u32; 64] = [0; 64]
+    for row in 0..16 {
+        const word = words[row]
+        for slot in 0..4 {
+            base[row * 4 + slot] = word
+        }
+    }
+    for slot in 0..4 {
+        base[48 + slot] = counter + slot.as<u32>()
+    }
+    let work = base
+    for _ in 0..10 {
+        let alpha = u32x4.load(&work, 0)
+        let beta = u32x4.load(&work, 16)
+        let gamma = u32x4.load(&work, 32)
+        let delta = u32x4.load(&work, 48)
+        let north = u32x4.load(&work, 4)
+        let south = u32x4.load(&work, 20)
+        let east = u32x4.load(&work, 36)
+        let west = u32x4.load(&work, 52)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(16)
+        west = (west ^ north).rol(16)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(12)
+        south = (south ^ east).rol(12)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(8)
+        west = (west ^ north).rol(8)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(7)
+        south = (south ^ east).rol(7)
+        alpha.store(&var work, 0)
+        beta.store(&var work, 16)
+        gamma.store(&var work, 32)
+        delta.store(&var work, 48)
+        north.store(&var work, 4)
+        south.store(&var work, 20)
+        east.store(&var work, 36)
+        west.store(&var work, 52)
+        alpha = u32x4.load(&work, 8)
+        beta = u32x4.load(&work, 24)
+        gamma = u32x4.load(&work, 40)
+        delta = u32x4.load(&work, 56)
+        north = u32x4.load(&work, 12)
+        south = u32x4.load(&work, 28)
+        east = u32x4.load(&work, 44)
+        west = u32x4.load(&work, 60)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(16)
+        west = (west ^ north).rol(16)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(12)
+        south = (south ^ east).rol(12)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(8)
+        west = (west ^ north).rol(8)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(7)
+        south = (south ^ east).rol(7)
+        alpha.store(&var work, 8)
+        beta.store(&var work, 24)
+        gamma.store(&var work, 40)
+        delta.store(&var work, 56)
+        north.store(&var work, 12)
+        south.store(&var work, 28)
+        east.store(&var work, 44)
+        west.store(&var work, 60)
+        alpha = u32x4.load(&work, 0)
+        beta = u32x4.load(&work, 20)
+        gamma = u32x4.load(&work, 40)
+        delta = u32x4.load(&work, 60)
+        north = u32x4.load(&work, 4)
+        south = u32x4.load(&work, 24)
+        east = u32x4.load(&work, 44)
+        west = u32x4.load(&work, 48)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(16)
+        west = (west ^ north).rol(16)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(12)
+        south = (south ^ east).rol(12)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(8)
+        west = (west ^ north).rol(8)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(7)
+        south = (south ^ east).rol(7)
+        alpha.store(&var work, 0)
+        beta.store(&var work, 20)
+        gamma.store(&var work, 40)
+        delta.store(&var work, 60)
+        north.store(&var work, 4)
+        south.store(&var work, 24)
+        east.store(&var work, 44)
+        west.store(&var work, 48)
+        alpha = u32x4.load(&work, 8)
+        beta = u32x4.load(&work, 28)
+        gamma = u32x4.load(&work, 32)
+        delta = u32x4.load(&work, 52)
+        north = u32x4.load(&work, 12)
+        south = u32x4.load(&work, 16)
+        east = u32x4.load(&work, 36)
+        west = u32x4.load(&work, 56)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(16)
+        west = (west ^ north).rol(16)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(12)
+        south = (south ^ east).rol(12)
+        alpha = alpha + beta
+        north = north + south
+        delta = (delta ^ alpha).rol(8)
+        west = (west ^ north).rol(8)
+        gamma = gamma + delta
+        east = east + west
+        beta = (beta ^ gamma).rol(7)
+        south = (south ^ east).rol(7)
+        alpha.store(&var work, 8)
+        beta.store(&var work, 28)
+        gamma.store(&var work, 32)
+        delta.store(&var work, 52)
+        north.store(&var work, 12)
+        south.store(&var work, 16)
+        east.store(&var work, 36)
+        west.store(&var work, 56)
+    }
+    for row in 0..16 {
+        const slot = row * 4
+        const sum = u32x4.load(&work, slot) + u32x4.load(&base, slot)
+        sum.store(&var work, slot)
+    }
+    for group in 0..4 {
+        const slot = group * 16
+        const place = group * 16
+        const zero = u32x4.load(&work, slot)
+        const one = u32x4.load(&work, slot + 4)
+        const two = u32x4.load(&work, slot + 8)
+        const three = u32x4.load(&work, slot + 12)
+        const alpha = zero.zip(one).as<u64x2>()
+        const beta = zero.weave(one).as<u64x2>()
+        const gamma = two.zip(three).as<u64x2>()
+        const delta = two.weave(three).as<u64x2>()
+        let mixed = u8x16.load(buffer, place) ^ alpha.zip(gamma).as<u8x16>()
+        mixed.store(buffer, place)
+        mixed = u8x16.load(buffer, place + 64) ^ alpha.weave(gamma).as<u8x16>()
+        mixed.store(buffer, place + 64)
+        mixed = u8x16.load(buffer, place + 128) ^ beta.zip(delta).as<u8x16>()
+        mixed.store(buffer, place + 128)
+        mixed = u8x16.load(buffer, place + 192) ^ beta.weave(delta).as<u8x16>()
+        mixed.store(buffer, place + 192)
+    }
+    256
+}

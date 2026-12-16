@@ -8,6 +8,19 @@ pub view Input {
 
 Input : Copy {}
 
+pub view Nonce {
+    pub nonce: &[u8]
+    pub aad: &[u8]
+}
+
+Nonce : Copy {}
+
+pub view Tag {
+    pub bytes: &[u8]
+}
+
+Tag : Copy {}
+
 pub view Text {
     pub data: &[u8]
     pub gate: u8
@@ -20,6 +33,21 @@ pub fn wipe(output: &var [u8]) -> bool {
         output[index] = 0
     }
     false
+}
+
+pub fn apply(buffer: &var [u8], gate: u8) -> bool {
+    const keep = u8x16.splat(gate)
+    let offset: usize = 0
+    loop {
+        early offset + 16 > buffer.len() => break
+        const masked = u8x16.load(buffer, offset) & keep
+        masked.store(buffer, offset)
+        offset += 16
+    }
+    for index in offset..buffer.len() {
+        buffer[index] = buffer[index] & gate
+    }
+    gate != 0
 }
 
 pub fn copy(data: &[u8], output: &var [u8]) {
