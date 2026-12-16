@@ -1,0 +1,285 @@
+import enigma.cipher.packet
+import enigma.curve.{field, point, table}
+
+const slots: usize = 8
+const nibble: u8 = 0x0f
+const half: u64 = 8
+const radix: u64 = 16
+const all: u64 = 0xffffffffffffffff
+const span: usize = 257
+
+struct Digit {
+    value: u64
+    sign: u64
+}
+
+Digit : Copy {}
+
+fn lookup(group: usize, digit: Digit, item: &var point.Plane) {
+    *item = point.Plane {
+        plus: field.Element.from(1),
+        minus: field.Element.from(1),
+        cross: field.Element.from(0),
+    }
+    const base = group * slots
+    const blank: u64 = 0
+    for slot in 0..slots {
+        const diff = digit.value ^ (slot + 1).into<u64>()
+        const hit = ((diff | blank.borrow(diff).low) >> 63) ^ 1
+        const filter = blank.borrow(hit).low
+        const row = base + slot
+        const plus = &table.plus[row]
+        const minus = &table.minus[row]
+        const cross = &table.cross[row]
+        const zero: usize = 0
+        const one: usize = 1
+        const two: usize = 2
+        const three: usize = 3
+        const four: usize = 4
+        item.plus.zero = item.plus.zero ^ ((item.plus.zero ^ plus[zero]) & filter)
+        item.plus.one = item.plus.one ^ ((item.plus.one ^ plus[one]) & filter)
+        item.plus.two = item.plus.two ^ ((item.plus.two ^ plus[two]) & filter)
+        item.plus.three = item.plus.three ^ ((item.plus.three ^ plus[three]) & filter)
+        item.plus.four = item.plus.four ^ ((item.plus.four ^ plus[four]) & filter)
+        item.minus.zero = item.minus.zero ^ ((item.minus.zero ^ minus[zero]) & filter)
+        item.minus.one = item.minus.one ^ ((item.minus.one ^ minus[one]) & filter)
+        item.minus.two = item.minus.two ^ ((item.minus.two ^ minus[two]) & filter)
+        item.minus.three = item.minus.three ^ ((item.minus.three ^ minus[three]) & filter)
+        item.minus.four = item.minus.four ^ ((item.minus.four ^ minus[four]) & filter)
+        item.cross.zero = item.cross.zero ^ ((item.cross.zero ^ cross[zero]) & filter)
+        item.cross.one = item.cross.one ^ ((item.cross.one ^ cross[one]) & filter)
+        item.cross.two = item.cross.two ^ ((item.cross.two ^ cross[two]) & filter)
+        item.cross.three = item.cross.three ^ ((item.cross.three ^ cross[three]) & filter)
+        item.cross.four = item.cross.four ^ ((item.cross.four ^ cross[four]) & filter)
+    }
+    item.plus.swap(&var item.minus, digit.sign)
+    const flipped = item.cross.negate()
+    item.cross.choose(&flipped, digit.sign)
+}
+
+fn recode(factor: &[u8; 32]) -> [Digit; 64] {
+    let digits: [Digit; 64] = [Digit { value: 0, sign: 0 }; 64]
+    let carry: u64 = 0
+    for index in 0..32 {
+        const low = (factor[index] & nibble).into<u64>() + carry
+        const first = (low + half) >> 4
+        const filter = field.cover(first)
+        const reduced = (low & (filter ^ all)) | ((radix - low) & filter)
+        digits[2 * index] = Digit { value: reduced, sign: first }
+        carry = first
+        const high = (factor[index] >> 4).into<u64>() + carry
+        const next = pick(index < 31, (high + half) >> 4, 0)
+        const mask = field.cover(next)
+        const trimmed = (high & (mask ^ all)) | ((radix - high) & mask)
+        digits[2 * index + 1] = Digit { value: trimmed, sign: next }
+        carry = next
+    }
+    digits
+}
+
+struct Table {
+    entries: [point.Cache; 8]
+}
+
+Table : Self {
+    fn from(peer: &point.Point) -> Table {
+        const empty = point.Point.identity().cache()
+        let entries: [point.Cache; 8] = [empty; 8]
+        let step = point.Step.empty()
+        let doubled = point.Point.identity()
+        peer.double(&var step)
+        step.full(&var doubled)
+        const twice = doubled.cache()
+        let current = *peer
+        entries[0] = current.cache()
+        for index in 1..8 {
+            current.join(&twice, &var step)
+            step.full(&var current)
+            entries[index] = current.cache()
+        }
+        Table { entries }
+    }
+    fn apply(self: &Self, state: &point.Point, digit: i8, output: &var point.Step) {
+        early digit > 0 => state.join(&self.entries[((digit - 1) >> 1).as<usize>()], output)
+        state.split(&self.entries[((-digit - 1) >> 1).as<usize>()], output)
+    }
+}
+
+struct State {
+    value: point.Point
+    step: point.Step
+    plane: point.Plane
+}
+
+State : Self {
+    fn start() -> State {
+        State {
+            value: point.Point.identity(),
+            step: point.Step.empty(),
+            plane: point.Plane {
+                plus: field.Element.from(1),
+                minus: field.Element.from(1),
+                cross: field.Element.from(0),
+            },
+        }
+    }
+    fn finish(self: &var Self, keep: bool) {
+        early keep => self.step.full(&var self.value)
+        self.step.plain(&var self.value)
+    }
+    fn sweep(self: &var Self, digits: &[Digit; 64], round: usize, keep: bool) {
+        for group in 0..7 {
+            lookup(group, digits[group * slots + round], &var self.plane)
+            self.value.mix(&self.plane, &var self.step)
+            self.step.full(&var self.value)
+        }
+        lookup(7, digits[56 + round], &var self.plane)
+        self.value.mix(&self.plane, &var self.step)
+        self.finish(keep)
+    }
+    fn march(self: &var Self, round: usize, active: bool) {
+        early round == 0
+        self.value.double(&var self.step)
+        self.finish(active)
+    }
+    fn merge(self: &var Self, digit: i8, keep: bool) {
+        early digit == 0
+        const positive = digit > 0
+        const slot = ((pick(positive, digit, -digit) - 1) >> 1).as<usize>()
+        const item = origin(slot)
+        apply(&self.value, &item, positive, &var self.step)
+        self.finish(keep)
+    }
+    fn blend(self: &var Self, digit: i8, entries: &Table, keep: bool) {
+        early digit == 0
+        entries.apply(&self.value, digit, &var self.step)
+        self.finish(keep)
+    }
+}
+
+fn apply(current: &point.Point, item: &point.Plane, positive: bool, output: &var point.Step) {
+    early positive => current.mix(item, output)
+    current.minus(item, output)
+}
+
+pub fn fixed(factor: &[u8; 32]) -> point.Point {
+    const digits = recode(factor)
+    let state = State.start()
+    state.sweep(&digits, 7, false)
+    for round in 1..slots {
+        const index = 7 - round
+        state.value.double(&var state.step)
+        state.step.plain(&var state.value)
+        state.value.double(&var state.step)
+        state.step.plain(&var state.value)
+        state.value.double(&var state.step)
+        state.step.plain(&var state.value)
+        state.value.double(&var state.step)
+        state.step.full(&var state.value)
+        state.sweep(&digits, index, index == 0)
+    }
+    state.value
+}
+
+pub fn pair(left: &[u8; 32], right: &[u8; 32], peer: &point.Point) -> point.Point {
+    let first: [i8; 257] = [0; 257]
+    let second: [i8; 257] = [0; 257]
+    const head = form(left, 6, &var first)
+    const tail = form(right, 5, &var second)
+    const limit = pick(head > tail, head, tail)
+    early limit == 0 => point.Point.identity()
+    const entries = Table.from(peer)
+    let state = State.start()
+    for round in 0..limit {
+        const index = limit - 1 - round
+        const alpha = first[index]
+        const beta = second[index]
+        state.march(round, alpha != 0 || beta != 0)
+        state.merge(alpha, beta != 0 || index == 0)
+        state.blend(beta, &entries, index == 0)
+    }
+    state.value
+}
+
+fn read(data: &[u8; 32], offset: usize) -> u64 {
+    const low = packet.load(data, offset).into<u64>()
+    const high = packet.load(data, offset + 4).into<u64>()
+    low | (high << 32)
+}
+
+struct Window {
+    zero: u64
+    one: u64
+    two: u64
+    three: u64
+    four: u64
+}
+
+Window : Copy {}
+
+Window : Self {
+    fn from(factor: &[u8; 32]) -> Window {
+        Window {
+            zero: read(factor, 0),
+            one: read(factor, 8),
+            two: read(factor, 16),
+            three: read(factor, 24),
+            four: 0,
+        }
+    }
+    fn shift(self: &var Self) {
+        self.zero = (self.zero >> 1) | (self.one << 63)
+        self.one = (self.one >> 1) | (self.two << 63)
+        self.two = (self.two >> 1) | (self.three << 63)
+        self.three = (self.three >> 1) | (self.four << 63)
+        self.four = self.four >> 1
+    }
+    fn bump(self: &var Self, addend: u64) {
+        let word = self.zero.carry(addend)
+        self.zero = word.low
+        word = self.one.carry(word.high)
+        self.one = word.low
+        word = self.two.carry(word.high)
+        self.two = word.low
+        word = self.three.carry(word.high)
+        self.three = word.low
+        self.four += word.high
+    }
+    fn trim(self: &var Self, window: u64, output: &var i8) -> bool {
+        self.zero = self.zero - window
+        *output = window.as<i8>()
+        true
+    }
+    fn extract(self: &var Self, full: u64, output: &var i8) -> bool {
+        early (self.zero & 1) == 0 => false
+        const window = self.zero & (full - 1)
+        early window < (full >> 1) => self.trim(window, output)
+        const delta = full - window
+        self.bump(delta)
+        *output = -(delta.as<i8>())
+        true
+    }
+}
+
+fn form(factor: &[u8; 32], width: u64, output: &var [i8; 257]) -> usize {
+    let window = Window.from(factor)
+    const unit: u64 = 1
+    const full = unit << width
+    let top: usize = 0
+    for index in 0..span {
+        let value: i8 = 0
+        const hit = window.extract(full, &var value)
+        output[index] = value
+        top = pick(hit, index + 1, top)
+        window.shift()
+    }
+    top
+}
+
+fn origin(index: usize) -> point.Plane {
+    point.Plane {
+        plus: field.Element.raw(&table.upper[index], 0),
+        minus: field.Element.raw(&table.lower[index], 0),
+        cross: field.Element.raw(&table.twist[index], 0),
+    }
+}

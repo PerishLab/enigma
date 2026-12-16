@@ -1,261 +1,219 @@
 import enigma.hash
-import enigma.verify.{limb, point, ring}
+import enigma.verify.{point, prime}
 
 pub const coordinate: usize = 32
 pub const scalar: usize = coordinate
 pub const signature: usize = 2 * scalar
 pub const key: usize = 1 + 2 * coordinate
-const count: usize = point.count
 const prefix: u8 = 0x04
+const factor: u64 = 0xccd1c8aaee00bc4f
 
-fn field() -> ring.Ring {
-    const words: [u8; 32] = [
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0x00,
-        0x00,
-        0x00,
-        0x01,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-    ]
-    ring.Ring.from(limb.Number.load(&words), count)
+struct Order {
+    zero: u64
+    one: u64
+    two: u64
+    three: u64
 }
 
-fn order() -> ring.Ring {
-    const words: [u8; 32] = [
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xff,
-        0xbc,
-        0xe6,
-        0xfa,
-        0xad,
-        0xa7,
-        0x17,
-        0x9e,
-        0x84,
-        0xf3,
-        0xb9,
-        0xca,
-        0xc2,
-        0xfc,
-        0x63,
-        0x25,
-        0x51,
-    ]
-    ring.Ring.from(limb.Number.load(&words), count)
+Order : Copy {}
+
+Order : Self {
+    fn set(self: &var Self, other: &Order) {
+        *self = *other
+    }
+    fn trim(self: &var Self, carry: u64) {
+        const first = self.zero.borrow(0xf3b9cac2fc632551)
+        const second = self.one.borrow(0xbce6faada7179e84, first.high)
+        const third = self.two.borrow(0xffffffffffffffff, second.high)
+        const fourth = self.three.borrow(0xffffffff00000000, third.high)
+        early carry == 0 && fourth.high != 0
+        self.zero = first.low
+        self.one = second.low
+        self.two = third.low
+        self.three = fourth.low
+    }
+    fn apply(self: &var Self, work: &Order, table: &[Order; 16], nibble: usize) {
+        early nibble == 0 => self.set(work)
+        work.compose(&table[nibble], self)
+    }
+    fn from(word: prime.Word) -> Order {
+        Order { zero: word.zero, one: word.one, two: word.two, three: word.three }
+    }
+    fn word(self: &Self) -> prime.Word {
+        prime.Word { zero: self.zero, one: self.one, two: self.two, three: self.three }
+    }
+    fn valid(self: &Self) -> bool {
+        early (self.zero | self.one | self.two | self.three) == 0 => false
+        const first = self.zero.borrow(0xf3b9cac2fc632551)
+        const second = self.one.borrow(0xbce6faada7179e84, first.high)
+        const third = self.two.borrow(0xffffffffffffffff, second.high)
+        self.three.borrow(0xffffffff00000000, third.high).high != 0
+    }
+    fn compose(self: &Self, other: &Order, output: &var Order) {
+        let zero: u64 = 0
+        let one: u64 = 0
+        let two: u64 = 0
+        let three: u64 = 0
+        let top: u64 = 0
+        const first: u64 = 0xf3b9cac2fc632551
+        const second: u64 = 0xbce6faada7179e84
+        const third: u64 = 0xffffffffffffffff
+        const fourth: u64 = 0xffffffff00000000
+        const limbs: [u64; 4] = [self.zero, self.one, self.two, self.three]
+        for index in 0..4 {
+            const limb = limbs[index]
+            let step = other.zero.wide(limb, zero)
+            zero = step.low
+            step = other.one.wide(limb, one, step.high)
+            one = step.low
+            step = other.two.wide(limb, two, step.high)
+            two = step.low
+            step = other.three.wide(limb, three, step.high)
+            three = step.low
+            const extra = step.high.carry(top)
+            const shift = zero.wide(factor).low
+            step = first.wide(shift, zero)
+            step = second.wide(shift, one, step.high)
+            zero = step.low
+            step = third.wide(shift, two, step.high)
+            one = step.low
+            step = fourth.wide(shift, three, step.high)
+            two = step.low
+            const high = extra.low.carry(step.high)
+            three = high.low
+            top = extra.high + high.high
+        }
+        *output = Order { zero, one, two, three }
+        output.trim(top)
+    }
+    fn repeat(self: &Self, times: usize, output: &var Order) {
+        let current = *self
+        let next = current
+        for _ in 0..times {
+            current.compose(&current, &var next)
+            current = next
+        }
+        *output = current
+    }
+    fn invert(self: &Self, output: &var Order) {
+        const scale = Order { zero: 0x83244c95be79eea2, one: 0x4699799c49bd6fa6, two: 0x2845b2392b6bec59, three: 0x66e12d94f3d95620 }
+        let base = *self
+        self.compose(&scale, &var base)
+        let two = base
+        let four = base
+        let eight = base
+        let wide = base
+        let high = base
+        let full = base
+        let work = base
+        base.compose(&base, &var work)
+        work.compose(&base, &var two)
+        two.repeat(2, &var work)
+        work.compose(&two, &var four)
+        four.repeat(4, &var work)
+        work.compose(&four, &var eight)
+        eight.repeat(8, &var work)
+        work.compose(&eight, &var wide)
+        wide.repeat(16, &var work)
+        work.compose(&wide, &var high)
+        high.repeat(32, &var work)
+        work.compose(&high, &var full)
+        high.repeat(96, &var work)
+        work.compose(&full, &var eight)
+        full = eight
+        let table: [Order; 16] = [Order { zero: 0xc46353d039cdaaf, one: 0x4319055258e8617b, two: 0, three: 0xffffffff }; 16]
+        table[1] = base
+        for index in 2..16 {
+            table[index - 1].compose(&base, &var work)
+            table[index] = work
+        }
+        const tail: [u64; 2] = [0xf3b9cac2fc63254f, 0xbce6faada7179e84]
+        for half in 0..2 {
+            const chunk = tail[1 - half]
+            for step in 0..16 {
+                full.repeat(4, &var work)
+                const nibble = ((chunk >> ((15 - step) * 4).as<u64>()) & 0xf).as<usize>()
+                full.apply(&work, &table, nibble)
+            }
+        }
+        *output = full
+    }
 }
 
-fn base(prime: &ring.Ring) -> point.Point {
-    const first: [u8; 32] = [
-        0x6b,
-        0x17,
-        0xd1,
-        0xf2,
-        0xe1,
-        0x2c,
-        0x42,
-        0x47,
-        0xf8,
-        0xbc,
-        0xe6,
-        0xe5,
-        0x63,
-        0xa4,
-        0x40,
-        0xf2,
-        0x77,
-        0x03,
-        0x7d,
-        0x81,
-        0x2d,
-        0xeb,
-        0x33,
-        0xa0,
-        0xf4,
-        0xa1,
-        0x39,
-        0x45,
-        0xd8,
-        0x98,
-        0xc2,
-        0x96,
-    ]
-    const second: [u8; 32] = [
-        0x4f,
-        0xe3,
-        0x42,
-        0xe2,
-        0xfe,
-        0x1a,
-        0x7f,
-        0x9b,
-        0x8e,
-        0xe7,
-        0xeb,
-        0x4a,
-        0x7c,
-        0x0f,
-        0x9e,
-        0x16,
-        0x2b,
-        0xce,
-        0x33,
-        0x57,
-        0x6b,
-        0x31,
-        0x5e,
-        0xce,
-        0xcb,
-        0xb6,
-        0x40,
-        0x68,
-        0x37,
-        0xbf,
-        0x51,
-        0xf5,
-    ]
-    let x = limb.Number.load(&first)
-    let y = limb.Number.load(&second)
-    prime.scale(&var x.words)
-    prime.scale(&var y.words)
-    point.Point.peer(&x, &y, prime)
+fn curve(peer: &point.Plane) -> bool {
+    const intercept = prime.Word { zero: 0xd89cdf6229c4bddf, one: 0xacf005cd78843090, two: 0xe5a220abf7212ed6, three: 0xdc30061d04874834 }
+    let square = prime.Word.from(0)
+    let cube = prime.Word.from(0)
+    let twice = prime.Word.from(0)
+    let triple = prime.Word.from(0)
+    peer.x.square(&var square)
+    square.compose(&peer.x, &var cube)
+    peer.x.double(&var twice)
+    twice.add(&peer.x, &var triple)
+    cube.subtract(&triple, &var square)
+    square.add(&intercept, &var cube)
+    peer.y.square(&var square)
+    square.equal(&cube)
 }
 
-fn curve(key: &point.Point, prime: &ring.Ring) -> bool {
-    const intercept: [u8; 32] = [
-        0x5a,
-        0xc6,
-        0x35,
-        0xd8,
-        0xaa,
-        0x3a,
-        0x93,
-        0xe7,
-        0xb3,
-        0xeb,
-        0xbd,
-        0x55,
-        0x76,
-        0x98,
-        0x86,
-        0xbc,
-        0x65,
-        0x1d,
-        0x06,
-        0xb0,
-        0xcc,
-        0x53,
-        0xb0,
-        0xf6,
-        0x3b,
-        0xce,
-        0x3c,
-        0x3e,
-        0x27,
-        0xd2,
-        0x60,
-        0x4b,
-    ]
-    let constant = limb.Number.load(&intercept)
-    prime.scale(&var constant.words)
-    let square = point.Coordinate.from(0)
-    let cube = point.Coordinate.from(0)
-    let twice = point.Coordinate.from(0)
-    let triple = point.Coordinate.from(0)
-    prime.square(&key.x.words, &var square.words)
-    prime.multiply(ring.Operands { left: &square.words, right: &key.x.words }, &var cube.words)
-    prime.add(ring.Operands { left: &key.x.words, right: &key.x.words }, &var twice.words)
-    prime.add(ring.Operands { left: &twice.words, right: &key.x.words }, &var triple.words)
-    prime.subtract(ring.Operands { left: &cube.words, right: &triple.words }, &var square.words)
-    prime.add(ring.Operands { left: &square.words, right: &constant.words }, &var cube.words)
-    prime.square(&key.y.words, &var square.words)
-    prime.subtract(ring.Operands { left: &square.words, right: &cube.words }, &var twice.words)
-    limb.zero(&twice.words)
+fn extra(first: &Order, output: &var prime.Word) -> bool {
+    const low = first.zero.borrow(0xc46353d039cdaae)
+    const next = first.one.borrow(0x4319055358e8617b, low.high)
+    const middle = first.two.borrow(0, next.high)
+    const high = first.three.borrow(0, middle.high)
+    early high.high == 0 => false
+    const alpha = first.zero.carry(0xf3b9cac2fc632551)
+    const beta = first.one.carry(0xbce6faada7179e84, alpha.high)
+    const gamma = first.two.carry(0xffffffffffffffff, beta.high)
+    const delta = first.three.carry(0xffffffff00000000, gamma.high)
+    *output = prime.Word { zero: alpha.low, one: beta.low, two: gamma.low, three: delta.low }
+    true
 }
 
-fn response(message: &[u8], first: &limb.Number, second: &limb.Number, key: &point.Point) -> point.Coordinate {
-    const group = order()
-    const prime = field()
-    const digest = hash.digest(message)
-    let challenge = limb.Number.load(&digest)
-    group.reduce(&var challenge.words, 0)
-    let scaled = point.Coordinate.load(second)
-    group.scale(&var scaled.words)
-    let factor = point.Coordinate.from(0)
-    let left = point.Coordinate.from(0)
-    let right = point.Coordinate.from(0)
-    group.invert(&scaled.words, ring.Target { words: &var factor.words })
-    group.multiply(ring.Operands { left: &challenge.words, right: &factor.words }, &var left.words)
-    group.multiply(ring.Operands { left: &first.words, right: &factor.words }, &var right.words)
-    const source = point.Term { point: base(&prime), scalar: left }
-    const peer = point.Term { point: *key, scalar: right }
-    let sum = point.Point.infinity()
-    point.sum(&source, &peer, &prime, &var sum)
-    early limb.zero(&sum.z.words) => point.Coordinate.from(0)
-    prime.invert(&sum.z.words, ring.Target { words: &var factor.words })
-    prime.square(&factor.words, &var left.words)
-    prime.multiply(ring.Operands { left: &sum.x.words, right: &left.words }, &var right.words)
-    prime.decode(&right.words, &var left.words)
-    group.reduce(&var left.words, 0)
-    left
+fn check(sum: &point.Point, first: &Order) -> bool {
+    early sum.z.empty() => false
+    let square = prime.Word.from(0)
+    let scaled = prime.Word.from(0)
+    let target = prime.Word.from(0)
+    sum.z.square(&var square)
+    const raw = first.word()
+    raw.scale(&var scaled)
+    scaled.compose(&square, &var target)
+    early sum.x.equal(&target) => true
+    let raised = prime.Word.from(0)
+    early !extra(first, &var raised) => false
+    raised.scale(&var scaled)
+    scaled.compose(&square, &var target)
+    sum.x.equal(&target)
 }
 
 pub fn verify(public: &[u8], message: &[u8], code: &[u8]) -> bool {
     early public.len() != key || code.len() != signature => false
     early public[0] != prefix => false
-    const first = limb.Number.load(&code[..scalar])
-    const second = limb.Number.load(&code[scalar..])
-    const group = order()
-    early !group.contains(&first) || !group.contains(&second) => false
-    let x = limb.Number.load(&public[1..1 + coordinate])
-    let y = limb.Number.load(&public[1 + coordinate..])
-    const prime = field()
-    early !x.less(&prime.modulus, count) || !y.less(&prime.modulus, count) => false
-    prime.scale(&var x.words)
-    prime.scale(&var y.words)
-    const peer = point.Point.peer(&x, &y, &prime)
-    early !curve(&peer, &prime) => false
-    const actual = response(message, &first, &second, &peer)
-    let gap = point.Coordinate.from(0)
-    group.subtract(ring.Operands { left: &first.words, right: &actual.words }, &var gap.words)
-    limb.zero(&gap.words)
+    const first = Order.from(prime.Word.load(&code[..scalar]))
+    const second = Order.from(prime.Word.load(&code[scalar..]))
+    early !first.valid() || !second.valid() => false
+    const head = prime.Word.load(&public[1..1 + coordinate])
+    const tail = prime.Word.load(&public[1 + coordinate..])
+    early !head.valid() || !tail.valid() => false
+    let x = prime.Word.from(0)
+    let y = prime.Word.from(0)
+    head.scale(&var x)
+    tail.scale(&var y)
+    const peer = point.Plane { x, y }
+    early !curve(&peer) => false
+    const digest = hash.digest(message)
+    let challenge = Order.from(prime.Word.load(&digest))
+    challenge.trim(0)
+    let unit = first
+    second.invert(&var unit)
+    let left = first
+    let right = first
+    challenge.compose(&unit, &var left)
+    first.compose(&unit, &var right)
+    const alpha = left.word()
+    const beta = right.word()
+    let total = point.Point.empty(0)
+    point.sum(&alpha, &beta, &peer, &var total)
+    check(&total, &first)
 }

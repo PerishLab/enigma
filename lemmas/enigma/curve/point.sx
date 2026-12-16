@@ -1,106 +1,17 @@
-import enigma.curve.field
+import enigma.curve.{field, power}
 import enigma.mask
 
-const twist: [u64; 16] = [
-    0x78a3,
-    0x1359,
-    0x4dca,
-    0x75eb,
-    0xd8ab,
-    0x4141,
-    0x0a4d,
-    0x0070,
-    0xe898,
-    0x7779,
-    0x4079,
-    0x8cc7,
-    0xfe73,
-    0x2b6f,
-    0x6cee,
-    0x5203,
-]
-
-const twice: [u64; 16] = [
-    0xf159,
-    0x26b2,
-    0x9b94,
-    0xebd6,
-    0xb156,
-    0x8283,
-    0x149a,
-    0x00e0,
-    0xd130,
-    0xeef3,
-    0x80f2,
-    0x198e,
-    0xfce7,
-    0x56df,
-    0xd9dc,
-    0x2406,
-]
-
-const quarter: [u64; 16] = [
-    0xa0b0,
-    0x4a0e,
-    0x1b27,
-    0xc4ee,
-    0xe478,
-    0xad2f,
-    0x1806,
-    0x2f43,
-    0xd7a7,
-    0x3dfb,
-    0x0099,
-    0x2b4d,
-    0xdf0b,
-    0x4fc1,
-    0x2480,
-    0x2b83,
-]
-
-const origin: [u64; 16] = [
-    0xd51a,
-    0x8f25,
-    0x2d60,
-    0xc956,
-    0xa7b2,
-    0x9525,
-    0xc760,
-    0x692c,
-    0xdc5c,
-    0xfdd6,
-    0xe231,
-    0xc0a4,
-    0x53fe,
-    0xcd6e,
-    0x36d3,
-    0x2169,
-]
-
-const height: [u64; 16] = [
-    0x6658,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-    0x6666,
-]
+const twist: [u64; 5] = [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]
+const twice: [u64; 5] = [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]
+const quarter: [u64; 5] = [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]
+const origin: [u64; 5] = [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]
+const height: [u64; 5] = [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]
 
 pub struct Point {
-    alpha: field.Element
-    beta: field.Element
-    scale: field.Element
-    cross: field.Element
+    pub alpha: field.Element
+    pub beta: field.Element
+    pub scale: field.Element
+    pub cross: field.Element
 }
 
 Point : Copy {}
@@ -112,23 +23,54 @@ pub struct Check {
 
 Check : Copy {}
 
-fn adjust(base: field.Element, direct: bool) -> field.Element {
-    early direct => base
-    base.multiply(field.Element.raw(quarter))
+pub struct Step {
+    delta: field.Element
+    lower: field.Element
+    upper: field.Element
+    total: field.Element
 }
 
-view Factors {
-    delta: &field.Element
-    lower: &field.Element
-    upper: &field.Element
-    total: &field.Element
+Step : Copy {}
+
+pub struct Plane {
+    pub plus: field.Element
+    pub minus: field.Element
+    pub cross: field.Element
 }
 
-fn write(factors: Factors, output: &var Point) {
-    factors.delta.compose(factors.lower, &var output.alpha)
-    factors.upper.compose(factors.total, &var output.beta)
-    factors.lower.compose(factors.upper, &var output.scale)
-    factors.delta.compose(factors.total, &var output.cross)
+Plane : Copy {}
+
+pub struct Cache {
+    pub plus: field.Element
+    pub minus: field.Element
+    pub scale: field.Element
+    pub cross: field.Element
+}
+
+Cache : Copy {}
+
+fn adjust(direct: bool, value: field.Element) -> field.Element {
+    early direct => value
+    const factor = field.Element.raw(&quarter, 0)
+    factor.multiply(value)
+}
+
+Step : Self {
+    pub fn empty() -> Step {
+        const zero = field.Element.from(0)
+        Step { delta: zero, lower: zero, upper: zero, total: zero }
+    }
+    pub fn full(self: &Self, output: &var Point) {
+        self.delta.compose(&self.lower, &var output.alpha)
+        self.upper.compose(&self.total, &var output.beta)
+        self.lower.compose(&self.upper, &var output.scale)
+        self.delta.compose(&self.total, &var output.cross)
+    }
+    pub fn plain(self: &Self, output: &var Point) {
+        self.delta.compose(&self.lower, &var output.alpha)
+        self.upper.compose(&self.total, &var output.beta)
+        self.lower.compose(&self.upper, &var output.scale)
+    }
 }
 
 Point : Self {
@@ -141,8 +83,8 @@ Point : Self {
         }
     }
     pub fn base() -> Point {
-        const alpha = field.Element.raw(origin)
-        const beta = field.Element.raw(height)
+        const alpha = field.Element.raw(&origin, 0)
+        const beta = field.Element.raw(&height, 0)
         Point {
             alpha,
             beta,
@@ -150,52 +92,139 @@ Point : Self {
             cross: alpha.multiply(beta),
         }
     }
-    fn select(self: &var Self, other: &Point, flag: bool) {
-        field.select(&var self.alpha, &other.alpha, flag)
-        field.select(&var self.beta, &other.beta, flag)
-        field.select(&var self.scale, &other.scale, flag)
-        field.select(&var self.cross, &other.cross, flag)
+    pub fn negate(self: &Self) -> Point {
+        Point { alpha: self.alpha.negate(), cross: self.cross.negate(), ..*self }
+    }
+    pub fn plane(self: &Self) -> Plane {
+        const factor = field.Element.raw(&twice, 0)
+        let plus = field.Element.from(0)
+        let minus = field.Element.from(0)
+        let cross = field.Element.from(0)
+        self.beta.sum(&self.alpha, &var plus)
+        self.beta.diff(&self.alpha, &var minus)
+        self.cross.compose(&factor, &var cross)
+        Plane { plus, minus, cross }
+    }
+    pub fn cache(self: &Self) -> Cache {
+        const factor = field.Element.raw(&twice, 0)
+        let plus = field.Element.from(0)
+        let minus = field.Element.from(0)
+        let scale = field.Element.from(0)
+        let cross = field.Element.from(0)
+        self.beta.sum(&self.alpha, &var plus)
+        self.beta.diff(&self.alpha, &var minus)
+        self.scale.sum(&self.scale, &var scale)
+        self.cross.compose(&factor, &var cross)
+        Cache { plus, minus, scale, cross }
+    }
+    pub fn double(self: &Self, output: &var Step) {
+        let first = field.Element.from(0)
+        let second = field.Element.from(0)
+        let scaled = field.Element.from(0)
+        let pair = field.Element.from(0)
+        let sum = field.Element.from(0)
+        let mixed = field.Element.from(0)
+        power.square(&self.alpha, &var first)
+        power.square(&self.beta, &var second)
+        power.square(&self.scale, &var scaled)
+        scaled.sum(&scaled, &var pair)
+        first.sum(&second, &var output.total)
+        self.alpha.sum(&self.beta, &var sum)
+        power.square(&sum, &var mixed)
+        output.total.diff(&mixed, &var output.delta)
+        first.diff(&second, &var output.upper)
+        pair.sum(&output.upper, &var output.lower)
+    }
+    pub fn mix(self: &Self, other: &Plane, output: &var Step) {
+        let low = field.Element.from(0)
+        let high = field.Element.from(0)
+        let left = field.Element.from(0)
+        let right = field.Element.from(0)
+        let bend = field.Element.from(0)
+        let scaled = field.Element.from(0)
+        self.beta.diff(&self.alpha, &var low)
+        low.compose(&other.minus, &var left)
+        self.beta.sum(&self.alpha, &var high)
+        high.compose(&other.plus, &var right)
+        self.cross.compose(&other.cross, &var bend)
+        self.scale.sum(&self.scale, &var scaled)
+        right.diff(&left, &var output.delta)
+        scaled.diff(&bend, &var output.lower)
+        scaled.sum(&bend, &var output.upper)
+        right.sum(&left, &var output.total)
+    }
+    pub fn minus(self: &Self, other: &Plane, output: &var Step) {
+        let low = field.Element.from(0)
+        let high = field.Element.from(0)
+        let left = field.Element.from(0)
+        let right = field.Element.from(0)
+        let bend = field.Element.from(0)
+        let scaled = field.Element.from(0)
+        self.beta.diff(&self.alpha, &var low)
+        low.compose(&other.plus, &var left)
+        self.beta.sum(&self.alpha, &var high)
+        high.compose(&other.minus, &var right)
+        self.cross.compose(&other.cross, &var bend)
+        self.scale.sum(&self.scale, &var scaled)
+        right.diff(&left, &var output.delta)
+        scaled.sum(&bend, &var output.lower)
+        scaled.diff(&bend, &var output.upper)
+        right.sum(&left, &var output.total)
+    }
+    pub fn join(self: &Self, other: &Cache, output: &var Step) {
+        let low = field.Element.from(0)
+        let high = field.Element.from(0)
+        let left = field.Element.from(0)
+        let right = field.Element.from(0)
+        let bend = field.Element.from(0)
+        let scaled = field.Element.from(0)
+        self.beta.diff(&self.alpha, &var low)
+        low.compose(&other.minus, &var left)
+        self.beta.sum(&self.alpha, &var high)
+        high.compose(&other.plus, &var right)
+        self.cross.compose(&other.cross, &var bend)
+        self.scale.compose(&other.scale, &var scaled)
+        right.diff(&left, &var output.delta)
+        scaled.diff(&bend, &var output.lower)
+        scaled.sum(&bend, &var output.upper)
+        right.sum(&left, &var output.total)
+    }
+    pub fn split(self: &Self, other: &Cache, output: &var Step) {
+        let low = field.Element.from(0)
+        let high = field.Element.from(0)
+        let left = field.Element.from(0)
+        let right = field.Element.from(0)
+        let bend = field.Element.from(0)
+        let scaled = field.Element.from(0)
+        self.beta.diff(&self.alpha, &var low)
+        low.compose(&other.plus, &var left)
+        self.beta.sum(&self.alpha, &var high)
+        high.compose(&other.minus, &var right)
+        self.cross.compose(&other.cross, &var bend)
+        self.scale.compose(&other.scale, &var scaled)
+        right.diff(&left, &var output.delta)
+        scaled.sum(&bend, &var output.lower)
+        scaled.diff(&bend, &var output.upper)
+        right.sum(&left, &var output.total)
     }
     pub fn add(self: &Self, other: &Point, output: &var Point) {
-        const left = self.beta.subtract(self.alpha).multiply(other.beta.subtract(other.alpha))
-        const right = self.beta.add(self.alpha).multiply(other.beta.add(other.alpha))
-        const bend = self.cross.multiply(field.Element.raw(twice)).multiply(other.cross)
-        const scaled = self.scale.add(self.scale).multiply(other.scale)
-        const delta = right.subtract(left)
-        const lower = scaled.subtract(bend)
-        const upper = scaled.add(bend)
-        const total = right.add(left)
-        write(Factors { delta: &delta, lower: &lower, upper: &upper, total: &total }, output)
-    }
-    fn double(self: &Self, output: &var Point) {
-        const first = self.alpha.square()
-        const second = self.beta.square()
-        const scaled = self.scale.square()
-        const pair = scaled.add(scaled)
-        const total = first.add(second)
-        const mixed = self.alpha.add(self.beta).square()
-        const delta = total.subtract(mixed)
-        const upper = first.subtract(second)
-        const lower = pair.add(upper)
-        write(Factors { delta: &delta, lower: &lower, upper: &upper, total: &total }, output)
+        const saved = other.cache()
+        let step = Step.empty()
+        self.join(&saved, &var step)
+        step.full(output)
     }
     pub fn clear(self: &Self, output: &var Point) {
-        let square = Point.identity()
-        self.double(output)
-        output.double(&var square)
-        square.double(output)
+        let step = Step.empty()
+        let work = Point.identity()
+        self.double(&var step)
+        step.plain(&var work)
+        work.double(&var step)
+        step.plain(&var work)
+        work.double(&var step)
+        step.full(output)
     }
-    pub fn multiply(self: &Self, factor: &[u8; 32], output: &var Point) {
-        *output = Point.identity()
-        let doubled = Point.identity()
-        for index in 0..256 {
-            const offset = 255 - index
-            const shift = (offset % 8).as<u8>()
-            const bit = (factor[offset / 8] >> shift) & 1
-            output.double(&var doubled)
-            doubled.add(self, output)
-            output.select(&doubled, bit == 0)
-        }
+    pub fn empty(self: &Self) -> bool {
+        self.alpha.empty() && self.beta.equal(self.scale)
     }
     pub fn equal(self: &Self, other: &Point) -> bool {
         const left = self.alpha.multiply(other.scale)
@@ -205,34 +234,56 @@ Point : Self {
         left.equal(right) && upper.equal(lower)
     }
     pub fn encode(self: &Self) -> [u8; 32] {
-        const unit = self.scale.invert()
-        const alpha = self.alpha.multiply(unit).encode()
-        let output = self.beta.multiply(unit).encode()
-        output[31] = output[31] | ((alpha[0] & 1) << 7)
+        const unit = power.invert(&self.scale)
+        let alpha = field.Element.from(0)
+        let beta = field.Element.from(0)
+        self.alpha.compose(&unit, &var alpha)
+        self.beta.compose(&unit, &var beta)
+        const low = alpha.encode()
+        let output = beta.encode()
+        output[31] = output[31] | ((low[0] & 1) << 7)
         output
+    }
+    pub fn lane(self: &Self) -> [u8; 32] {
+        let upper = field.Element.from(0)
+        let lower = field.Element.from(0)
+        let out = field.Element.from(0)
+        self.scale.sum(&self.beta, &var upper)
+        self.scale.diff(&self.beta, &var lower)
+        const unit = power.invert(&lower)
+        upper.compose(&unit, &var out)
+        out.encode()
     }
     pub fn decode(raw: &[u8]) -> Check {
         const empty = Point.identity()
         early !field.Element.canonical(raw) => Check { point: empty, valid: false }
         const beta = field.Element.load(raw)
         const sign = ((raw[31] >> 7) & 1).into<u64>()
-        const square = beta.square()
+        let square = field.Element.from(0)
+        power.square(&beta, &var square)
         const upper = square.subtract(field.Element.from(1))
-        const lower = field.Element.raw(twist).multiply(square).add(field.Element.from(1))
-        const cube = lower.square().multiply(lower)
-        const seven = cube.square().multiply(lower)
-        const base = upper.multiply(cube).multiply(upper.multiply(seven).root())
-        const check = lower.multiply(base.square())
+        const lower = field.Element.raw(&twist, 0).multiply(square).add(field.Element.from(1))
+        let cube = field.Element.from(0)
+        power.square(&lower, &var cube)
+        cube = cube.multiply(lower)
+        let seven = field.Element.from(0)
+        power.square(&cube, &var seven)
+        seven = seven.multiply(lower)
+        const product = upper.multiply(seven)
+        const base = upper.multiply(cube).multiply(power.root(&product))
+        let check = field.Element.from(0)
+        power.square(&base, &var check)
+        check = lower.multiply(check)
         const direct = check.equal(upper)
         const turned = check.equal(upper.negate())
         early !direct && !turned => Check { point: empty, valid: false }
-        let root = adjust(base, direct)
+        let root = adjust(direct, base)
         const bytes = root.encode()
         const zeros: [u8; 32] = [0; 32]
         early mask.equal(&bytes, &zeros) && sign == 1 => Check { point: empty, valid: false }
         const parity = (bytes[0] & 1).into<u64>()
         const negative = root.negate()
-        field.select(&var root, &negative, parity != sign)
+        root.choose(&negative, parity ^ sign)
         const alpha = root
         const point = Point {
             alpha,

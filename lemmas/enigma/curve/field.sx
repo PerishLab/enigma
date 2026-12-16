@@ -1,196 +1,273 @@
+import enigma.cipher.packet
 import enigma.mask
 
-const count: usize = 16
-const bits: u64 = 0xffff
-const low: u64 = 0x1ffb4
-const high: u64 = 0x1fffe
-const fold: u64 = 38
+const shift: u64 = 51
+const bits: u64 = 0x7ffffffffffff
 const prime: u64 = 19
 
 pub struct Element {
-    limbs: [u64; 16]
+    pub zero: u64
+    pub one: u64
+    pub two: u64
+    pub three: u64
+    pub four: u64
 }
 
 Element : Copy {}
 
-struct Chain {
-    small: Element
-    power: Element
-}
-
-fn carry(limbs: &var [u64; 16]) {
-    let extra: u64 = 0
-    for index in 0..count {
-        const value = limbs[index] + extra
-        limbs[index] = value & bits
-        extra = value >> 16
-    }
-    limbs[0] += extra * fold
-}
-
-fn reduce(limbs: &var [u64; 16]) {
-    carry(limbs)
-    carry(limbs)
-}
-
-fn trim(limbs: &var [u64; 16]) -> u64 {
-    let extra: u64 = 0
-    for index in 0..15 {
-        const value = limbs[index] + extra
-        limbs[index] = value & bits
-        extra = value >> 16
-    }
-    const top = limbs[15] + extra
-    limbs[15] = top & 0x7fff
-    top >> 15
-}
-
-fn product(left: &[u64; 16], right: &[u64; 16], index: usize) -> u64 {
-    const split = index + 1
-    let sum: u64 = 0
-    for part in 0..split {
-        sum += left[part] * right[index - part]
-    }
-    for part in split..count {
-        sum += left[part] * right[index + count - part] * fold
-    }
-    sum
+fn read(data: &[u8], offset: usize) -> u64 {
+    const lower = packet.load(data, offset).into<u64>()
+    const higher = packet.load(data, offset + 4).into<u64>()
+    lower | (higher << 32)
 }
 
 Element : Self {
-    pub fn from(value: u64) -> Element {
-        let limbs: [u64; 16] = [0; 16]
-        for index in 0..4 {
-            limbs[index] = (value >> (index * 16).as<u64>()) & bits
-        }
-        Element { limbs }
+    fn pass(self: &var Self) {
+        let extra = self.zero >> shift
+        self.zero = self.zero & bits
+        let total = self.one + extra
+        extra = total >> shift
+        self.one = total & bits
+        total = self.two + extra
+        extra = total >> shift
+        self.two = total & bits
+        total = self.three + extra
+        extra = total >> shift
+        self.three = total & bits
+        total = self.four + extra
+        extra = total >> shift
+        self.four = total & bits
+        self.zero += extra * prime
     }
-    pub fn raw(limbs: [u64; 16]) -> Element {
-        Element { limbs }
+    pub fn from(value: u64) -> Element {
+        Element { zero: value & bits, one: value >> shift, two: 0, three: 0, four: 0 }
+    }
+    pub fn raw(words: &[u64; 5], offset: usize) -> Element {
+        const zero = offset
+        const one = offset + 1
+        const two = offset + 2
+        const three = offset + 3
+        const four = offset + 4
+        Element { zero: words[zero], one: words[one], two: words[two], three: words[three], four: words[four] }
     }
     pub fn load(data: &[u8]) -> Element {
-        let limbs: [u64; 16] = [0; 16]
-        for index in 0..count {
-            const offset = index * 2
-            limbs[index] = data[offset].into<u64>() | (data[offset + 1].into<u64>() << 8)
-        }
-        limbs[15] = limbs[15] & 0x7fff
-        Element { limbs }
+        const zero = read(data, 0) & bits
+        const one = (read(data, 6) >> 3) & bits
+        const two = (read(data, 12) >> 6) & bits
+        const three = (read(data, 19) >> 1) & bits
+        const four = (read(data, 24) >> 12) & bits
+        Element { zero, one, two, three, four }
     }
     pub fn canonical(data: &[u8]) -> bool {
         early data.len() != 32 => false
-        let trial = Element.load(data).limbs
-        trial[0] += prime
-        trim(&var trial) == 0
+        const item = Element.load(data)
+        let extra = (item.zero + prime) >> shift
+        extra = (item.one + extra) >> shift
+        extra = (item.two + extra) >> shift
+        extra = (item.three + extra) >> shift
+        ((item.four + extra) >> shift) == 0
+    }
+    pub fn sum(self: &Self, other: &Element, output: &var Element) {
+        output.zero = self.zero + other.zero
+        output.one = self.one + other.one
+        output.two = self.two + other.two
+        output.three = self.three + other.three
+        output.four = self.four + other.four
+    }
+    pub fn diff(self: &Self, other: &Element, output: &var Element) {
+        const low: u64 = 0xfffffffffffda
+        const high: u64 = 0xffffffffffffe
+        output.zero = self.zero + low - other.zero
+        output.one = self.one + high - other.one
+        output.two = self.two + high - other.two
+        output.three = self.three + high - other.three
+        output.four = self.four + high - other.four
     }
     pub fn add(self: &Self, other: Element) -> Element {
-        let limbs: [u64; 16] = [0; 16]
-        for index in 0..count {
-            limbs[index] = self.limbs[index] + other.limbs[index]
-        }
-        reduce(&var limbs)
-        Element { limbs }
+        let output = Element.from(0)
+        self.sum(&other, &var output)
+        output.pass()
+        output
     }
     pub fn subtract(self: &Self, other: Element) -> Element {
-        let limbs: [u64; 16] = [0; 16]
-        limbs[0] = self.limbs[0] + low - other.limbs[0]
-        for index in 1..count {
-            limbs[index] = self.limbs[index] + high - other.limbs[index]
-        }
-        reduce(&var limbs)
-        Element { limbs }
+        let output = Element.from(0)
+        self.diff(&other, &var output)
+        output.pass()
+        output
     }
     pub fn negate(self: &Self) -> Element {
         Element.from(0).subtract(*self)
+    }
+    pub fn compose(self: &Self, other: &Element, output: &var Element) {
+        const lift: u64 = 13
+        const first = other.one * prime
+        const second = other.two * prime
+        const third = other.three * prime
+        const fourth = other.four * prime
+        let limb = other.zero
+        let left = self.zero.wide(limb)
+        let right = self.one.wide(fourth)
+        let high = left.high + right.high
+        left = self.two.wide(third, left.low, right.low)
+        right = self.three.wide(second)
+        high += left.high + right.high
+        left = self.four.wide(first, left.low, right.low)
+        high += left.high
+        output.zero = (left.low << lift) >> lift
+        let extra = (left.low >> shift) | (high << lift)
+        limb = other.one
+        left = self.zero.wide(limb, extra)
+        limb = other.zero
+        right = self.one.wide(limb)
+        high = left.high + right.high
+        left = self.two.wide(fourth, left.low, right.low)
+        right = self.three.wide(third)
+        high += left.high + right.high
+        left = self.four.wide(second, left.low, right.low)
+        high += left.high
+        output.one = (left.low << lift) >> lift
+        extra = (left.low >> shift) | (high << lift)
+        limb = other.two
+        left = self.zero.wide(limb, extra)
+        limb = other.one
+        right = self.one.wide(limb)
+        high = left.high + right.high
+        limb = other.zero
+        left = self.two.wide(limb, left.low, right.low)
+        right = self.three.wide(fourth)
+        high += left.high + right.high
+        left = self.four.wide(third, left.low, right.low)
+        high += left.high
+        output.two = (left.low << lift) >> lift
+        extra = (left.low >> shift) | (high << lift)
+        limb = other.three
+        left = self.zero.wide(limb, extra)
+        limb = other.two
+        right = self.one.wide(limb)
+        high = left.high + right.high
+        limb = other.one
+        left = self.two.wide(limb, left.low, right.low)
+        limb = other.zero
+        right = self.three.wide(limb)
+        high += left.high + right.high
+        left = self.four.wide(fourth, left.low, right.low)
+        high += left.high
+        output.three = (left.low << lift) >> lift
+        extra = (left.low >> shift) | (high << lift)
+        limb = other.four
+        left = self.zero.wide(limb, extra)
+        limb = other.three
+        right = self.one.wide(limb)
+        high = left.high + right.high
+        limb = other.two
+        left = self.two.wide(limb, left.low, right.low)
+        limb = other.one
+        right = self.three.wide(limb)
+        high += left.high + right.high
+        limb = other.zero
+        left = self.four.wide(limb, left.low, right.low)
+        high += left.high
+        output.four = (left.low << lift) >> lift
+        extra = (left.low >> shift) | (high << lift)
+        const wrap = output.zero + extra * prime
+        output.zero = (wrap << lift) >> lift
+        output.one += wrap >> shift
     }
     pub fn multiply(self: &Self, other: Element) -> Element {
         let output = Element.from(0)
         self.compose(&other, &var output)
         output
     }
-    pub fn compose(self: &Self, other: &Element, output: &var Element) {
-        for index in 0..count {
-            output.limbs[index] = product(&self.limbs, &other.limbs, index)
-        }
-        reduce(&var output.limbs)
-    }
     pub fn square(self: &Self) -> Element {
-        self.multiply(*self)
-    }
-    fn repeat(self: &Self, times: usize) -> Element {
-        let value = *self
-        for _ in 0..times {
-            value = value.square()
-        }
-        value
-    }
-    fn chain(self: &Self) -> Chain {
-        const two = self.square()
-        const eight = two.repeat(2)
-        const nine = eight.multiply(*self)
-        const small = nine.multiply(two)
-        const five = small.square().multiply(nine)
-        const ten = five.repeat(5).multiply(five)
-        const wide = ten.repeat(10).multiply(ten)
-        const deep = wide.repeat(20).multiply(wide)
-        const long = deep.repeat(10).multiply(ten)
-        const high = long.repeat(50).multiply(long)
-        const double = high.repeat(100).multiply(high)
-        const power = double.repeat(50).multiply(long)
-        Chain { small, power }
-    }
-    pub fn invert(self: &Self) -> Element {
-        const parts = self.chain()
-        parts.power.repeat(5).multiply(parts.small)
-    }
-    pub fn root(self: &Self) -> Element {
-        const parts = self.chain()
-        parts.power.repeat(2).multiply(*self)
-    }
-    pub fn encode(self: &Self) -> [u8; 32] {
-        let clean = self.limbs
-        const first = trim(&var clean)
-        clean[0] += first * prime
-        const second = trim(&var clean)
-        clean[0] += second * prime
-        let trial = clean
-        trial[0] += prime
-        const over = trim(&var trial)
-        for index in 0..count {
-            clean[index] = pick(over != 0, trial[index], clean[index])
-        }
-        let output: [u8; 32] = [0; 32]
-        for index in 0..count {
-            const offset = index * 2
-            output[offset] = (clean[index] & 0xff).as<u8>()
-            output[offset + 1] = ((clean[index] >> 8) & 0xff).as<u8>()
-        }
+        let output = Element.from(0)
+        self.compose(self, &var output)
         output
     }
+    pub fn scale(self: &Self, factor: u64, output: &var Element) {
+        const upper: u64 = 13
+        let step = self.zero.wide(factor)
+        output.zero = step.low & bits
+        let extra = (step.low >> shift) | (step.high << upper)
+        step = self.one.wide(factor, extra)
+        output.one = step.low & bits
+        extra = (step.low >> shift) | (step.high << upper)
+        step = self.two.wide(factor, extra)
+        output.two = step.low & bits
+        extra = (step.low >> shift) | (step.high << upper)
+        step = self.three.wide(factor, extra)
+        output.three = step.low & bits
+        extra = (step.low >> shift) | (step.high << upper)
+        step = self.four.wide(factor, extra)
+        output.four = step.low & bits
+        extra = (step.low >> shift) | (step.high << upper)
+        const wrap = output.zero + extra * prime
+        output.zero = wrap & bits
+        output.one += wrap >> shift
+    }
+    pub fn encode(self: &Self) -> [u8; 32] {
+        let clean = *self
+        clean.pass()
+        clean.pass()
+        let extra = (clean.zero + prime) >> shift
+        extra = (clean.one + extra) >> shift
+        extra = (clean.two + extra) >> shift
+        extra = (clean.three + extra) >> shift
+        extra = (clean.four + extra) >> shift
+        clean.zero += extra * prime
+        let carry = clean.zero >> shift
+        clean.zero = clean.zero & bits
+        clean.one += carry
+        carry = clean.one >> shift
+        clean.one = clean.one & bits
+        clean.two += carry
+        carry = clean.two >> shift
+        clean.two = clean.two & bits
+        clean.three += carry
+        carry = clean.three >> shift
+        clean.three = clean.three & bits
+        clean.four = (clean.four + carry) & bits
+        let output: [u8; 32] = [0; 32]
+        packet.store(clean.zero | (clean.one << 51), &var output[..8])
+        packet.store((clean.one >> 13) | (clean.two << 38), &var output[8..16])
+        packet.store((clean.two >> 26) | (clean.three << 25), &var output[16..24])
+        packet.store((clean.three >> 39) | (clean.four << 12), &var output[24..])
+        output
+    }
+    pub fn empty(self: &Self) -> bool {
+        const bytes = self.encode()
+        const zeros: [u8; 32] = [0; 32]
+        mask.equal(&bytes, &zeros)
+    }
     pub fn equal(self: &Self, other: Element) -> bool {
-        const left = self.encode()
-        const right = other.encode()
-        mask.equal(&left, &right)
+        self.subtract(other).empty()
     }
     pub fn swap(self: &var Self, other: &var Element, flag: u64) {
-        exchange(self, other, flag)
+        const filter = cover(flag)
+        flip(&var self.zero, &var other.zero, filter)
+        flip(&var self.one, &var other.one, filter)
+        flip(&var self.two, &var other.two, filter)
+        flip(&var self.three, &var other.three, filter)
+        flip(&var self.four, &var other.four, filter)
+    }
+    pub fn choose(self: &var Self, other: &Element, flag: u64) {
+        const filter = cover(flag)
+        self.zero = self.zero ^ ((self.zero ^ other.zero) & filter)
+        self.one = self.one ^ ((self.one ^ other.one) & filter)
+        self.two = self.two ^ ((self.two ^ other.two) & filter)
+        self.three = self.three ^ ((self.three ^ other.three) & filter)
+        self.four = self.four ^ ((self.four ^ other.four) & filter)
     }
 }
 
-pub fn select(target: &var Element, other: &Element, flag: bool) {
-    for index in 0..count {
-        target.limbs[index] = pick(flag, other.limbs[index], target.limbs[index])
-    }
+pub fn cover(flag: u64) -> u64 {
+    const zero: u64 = 0
+    zero.borrow(flag & 1).low
 }
 
-pub fn exchange(left: &var Element, right: &var Element, flag: u64) {
-    const swap = (flag & 1) != 0
-    for index in 0..count {
-        const first = left.limbs[index]
-        const second = right.limbs[index]
-        left.limbs[index] = pick(swap, second, first)
-        right.limbs[index] = pick(swap, first, second)
-    }
+fn flip(left: &var u64, right: &var u64, filter: u64) {
+    const diff = (*left ^ *right) & filter
+    *left = *left ^ diff
+    *right = *right ^ diff
 }
 
 pub fn clamp(raw: &[u8]) -> [u8; 32] {
