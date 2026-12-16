@@ -2,6 +2,8 @@ pub const width: usize = 16
 const lower: u64 = 0x0ffffffc0fffffff
 const upper: u64 = 0x0ffffffc0ffffffc
 const five: u64 = 5
+const radix: u64 = 0x3ffffff
+const half: u64 = 0xffffffff
 
 struct Power {
     low: u64
@@ -17,6 +19,16 @@ struct Words {
 }
 
 Words : Copy {}
+
+struct Limbs {
+    zero: u64
+    one: u64
+    two: u64
+    three: u64
+    four: u64
+}
+
+Limbs : Copy {}
 
 struct Table {
     alpha: Power
@@ -44,34 +56,111 @@ fn load(data: &[u8], offset: usize) -> u64 {
     }
 }
 
-fn tighten(value: Power) -> Power {
-    const extra = (value.top >> 2) * five
-    const low = value.low.carry(extra)
-    const high = value.high.carry(0, low.high)
-    Power { low: low.low, high: high.low, top: (value.top & 3) + high.high }
+fn split(low: u64, high: u64, top: u64) -> Limbs {
+    const zero = low & radix
+    const one = (low >> 26) & radix
+    const two = ((low >> 52) | (high << 12)) & radix
+    const three = (high >> 14) & radix
+    const four = (high >> 40) | (top << 24)
+    Limbs { zero, one, two, three, four }
 }
 
-fn step(value: Power, key: Power, scale: u64) -> Power {
-    const first = value.low.wide(key.low)
-    const second = value.high.wide(scale, first.low)
-    const carry = first.high + second.high
-    const third = value.low.wide(key.high, carry)
-    const fourth = value.high.wide(key.low, third.low)
-    const fifth = fourth.low.carry(value.top * scale)
-    const top = value.top * key.low + third.high + fourth.high + fifth.high
-    const extra = (top >> 2) * five
-    const low = second.low.carry(extra)
-    const high = fifth.low.carry(0, low.high)
-    Power { low: low.low, high: high.low, top: (top & 3) + high.high }
+fn unpack(value: Power) -> Limbs {
+    split(value.low, value.high, value.top)
+}
+
+Limbs : Self {
+    fn pack(self: Self) -> Power {
+        const low = self.zero | (self.one << 26) | (self.two << 52)
+        const high = (self.two >> 12) | (self.three << 14) | (self.four << 40)
+        const top = self.four >> 24
+        Power { low, high, top }
+    }
+    fn reduce(self: Self) -> Limbs {
+        let zero = self.zero
+        let one = self.one + (zero >> 26)
+        zero = zero & radix
+        let two = self.two + (one >> 26)
+        one = one & radix
+        let three = self.three + (two >> 26)
+        two = two & radix
+        let four = self.four + (three >> 26)
+        three = three & radix
+        zero += (four >> 26) * five
+        four = four & radix
+        one += zero >> 26
+        zero = zero & radix
+        two += one >> 26
+        one = one & radix
+        three += two >> 26
+        two = two & radix
+        four += three >> 26
+        three = three & radix
+        Limbs { zero, one, two, three, four }
+    }
+    fn plus(self: Self, right: Limbs) -> Limbs {
+        Limbs {
+            zero: self.zero + right.zero,
+            one: self.one + right.one,
+            two: self.two + right.two,
+            three: self.three + right.three,
+            four: self.four + right.four,
+        }
+    }
+    fn dot(self: Self, key: Limbs) -> Limbs {
+        const alpha = key.one * five
+        const beta = key.two * five
+        const gamma = key.three * five
+        const delta = key.four * five
+        const zero = self.zero * key.zero + self.one * delta + self.two * gamma + self.three * beta + self.four * alpha
+        const one = self.zero * key.one + self.one * key.zero + self.two * delta + self.three * gamma + self.four * beta
+        const two = self.zero * key.two + self.one * key.one + self.two * key.zero + self.three * delta + self.four * gamma
+        const three = self.zero * key.three + self.one * key.two + self.two * key.one + self.three * key.zero + self.four * delta
+        const four = self.zero * key.four + self.one * key.three + self.two * key.two + self.three * key.one + self.four * key.zero
+        Limbs { zero, one, two, three, four }
+    }
+}
+
+fn step(value: Power, key: Power) -> Power {
+    unpack(value).dot(unpack(key)).reduce().pack()
 }
 
 fn canonical(value: Power) -> Words {
-    const clean = tighten(value)
-    const low = clean.low.carry(five)
-    const high = clean.high.carry(0, low.high)
-    const top = clean.top + high.high
-    const flag = (top >> 2) != 0
-    Words { low: pick(flag, low.low, clean.low), high: pick(flag, high.low, clean.high) }
+    let clean = unpack(value).reduce()
+    const extra = (clean.four >> 26) * five
+    const zero = (clean.zero + extra) & radix
+    const one = clean.one + ((clean.zero + extra) >> 26)
+    const two = clean.two
+    const three = clean.three
+    const four = clean.four & radix
+    clean = Limbs { zero, one, two, three, four }
+    const first = clean.zero + five
+    const second = clean.one + (first >> 26)
+    const third = clean.two + (second >> 26)
+    const fourth = clean.three + (third >> 26)
+    const fifth = clean.four + (fourth >> 26) - (radix + 1)
+    const flag = (fifth >> 63) == 0
+    const shifted = Limbs {
+        zero: first & radix,
+        one: second & radix,
+        two: third & radix,
+        three: fourth & radix,
+        four: fifth & radix,
+    }
+    const reduced = shifted.pack()
+    const plain = clean.pack()
+    Words { low: pick(flag, reduced.low, plain.low), high: pick(flag, reduced.high, plain.high) }
+}
+
+fn combine(clean: Words, pad: Words) -> Words {
+    const zero = (clean.low & half) + (pad.low & half)
+    const one = (clean.low >> 32) + (pad.low >> 32) + (zero >> 32)
+    const two = (clean.high & half) + (pad.high & half) + (one >> 32)
+    const three = (clean.high >> 32) + (pad.high >> 32) + (two >> 32)
+    Words {
+        low: (zero & half) | ((one & half) << 32),
+        high: (two & half) | ((three & half) << 32),
+    }
 }
 
 fn empty() -> State {
@@ -80,131 +169,52 @@ fn empty() -> State {
     State { table, value: zero, pad: Words { low: 0, high: 0 }, scale: 0, valid: false }
 }
 
+fn chunk(data: &[u8], offset: usize) -> Limbs {
+    const pair = u8x16.load(data, offset).as<u64x2>()
+    split(pair.lane(0), pair.lane(1), 1)
+}
+
 State : Self {
     pub fn start(raw: &[u8]) -> State {
         early raw.len() != 2 * width => empty()
         const first = Power { low: load(raw, 0) & lower, high: load(raw, 8) & upper, top: 0 }
         const scale = (first.high >> 2) * five
-        const second = tighten(step(first, first, scale))
-        const third = tighten(step(second, first, scale))
-        const fourth = tighten(step(third, first, scale))
+        const second = step(first, first)
+        const third = step(second, first)
+        const fourth = step(third, first)
         const table = Table { alpha: first, beta: second, gamma: third, delta: fourth }
         const pad = Words { low: load(raw, 16), high: load(raw, 24) }
         const value = Power { low: 0, high: 0, top: 0 }
         State { table, value, pad, scale, valid: true }
     }
     fn block(self: &var Self, low: u64, high: u64, top: u64) {
-        const first = self.value.low.carry(low)
-        const second = self.value.high.carry(high, first.high)
-        const third = self.value.top + top + second.high
-        const next = step(Power { low: first.low, high: second.low, top: third }, self.table.alpha, self.scale)
+        const current = unpack(self.value).plus(split(low, high, top))
+        const next = current.dot(unpack(self.table.alpha)).reduce().pack()
         self.value.low = next.low
         self.value.high = next.high
         self.value.top = next.top
     }
     fn four(self: &var Self, data: &[u8]) -> usize {
-        let low = self.value.low
-        let high = self.value.high
-        let top = self.value.top
-        const fourth = self.table.delta
-        const third = self.table.gamma
-        const second = self.table.beta
-        const first = self.table.alpha
+        let state = unpack(self.value)
+        const fourth = unpack(self.table.delta)
+        const third = unpack(self.table.gamma)
+        const second = unpack(self.table.beta)
+        const first = unpack(self.table.alpha)
         let offset: usize = 0
         loop {
             early offset + 64 > data.len() => break
-            const head = u8x16.load(data, offset).as<u64x2>()
-            const sum = low.carry(head.lane(0))
-            const carry = high.carry(head.lane(1), sum.high)
-            const lead = top + 1 + carry.high
-            let alpha = sum.low.wide(fourth.low)
-            let beta = sum.low.wide(fourth.high, alpha.high)
-            let gamma = carry.low.wide(fourth.low, beta.low)
-            let delta = carry.low.wide(fourth.high, beta.high, gamma.high)
-            let minor = sum.low.wide(fourth.top, delta.low)
-            let major = fourth.low.wide(lead, minor.low)
-            let front = carry.low.wide(fourth.top, delta.high, minor.high + major.high)
-            let total = fourth.high.wide(lead, front.low)
-            let zero = alpha.low
-            let one = gamma.low
-            let two = major.low
-            let three = total.low
-            let fifth = front.high + total.high + lead * fourth.top
-            let block = u8x16.load(data, offset + 16).as<u64x2>()
-            let left = block.lane(0)
-            let right = block.lane(1)
-            alpha = left.wide(third.low)
-            beta = left.wide(third.high, alpha.high)
-            gamma = right.wide(third.low, beta.low)
-            delta = right.wide(third.high, beta.high, gamma.high)
-            minor = left.wide(third.top, delta.low)
-            major = minor.low.carry(third.low)
-            front = right.wide(third.top, delta.high, minor.high + major.high)
-            total = front.low.carry(third.high)
-            let north = zero.carry(alpha.low)
-            let south = one.carry(gamma.low, north.high)
-            let east = two.carry(major.low, south.high)
-            let west = three.carry(total.low, east.high)
-            zero = north.low
-            one = south.low
-            two = east.low
-            three = west.low
-            fifth += front.high + total.high + third.top + west.high
-            block = u8x16.load(data, offset + 32).as<u64x2>()
-            left = block.lane(0)
-            right = block.lane(1)
-            alpha = left.wide(second.low)
-            beta = left.wide(second.high, alpha.high)
-            gamma = right.wide(second.low, beta.low)
-            delta = right.wide(second.high, beta.high, gamma.high)
-            minor = left.wide(second.top, delta.low)
-            major = minor.low.carry(second.low)
-            front = right.wide(second.top, delta.high, minor.high + major.high)
-            total = front.low.carry(second.high)
-            north = zero.carry(alpha.low)
-            south = one.carry(gamma.low, north.high)
-            east = two.carry(major.low, south.high)
-            west = three.carry(total.low, east.high)
-            zero = north.low
-            one = south.low
-            two = east.low
-            three = west.low
-            fifth += front.high + total.high + second.top + west.high
-            block = u8x16.load(data, offset + 48).as<u64x2>()
-            left = block.lane(0)
-            right = block.lane(1)
-            alpha = left.wide(first.low)
-            beta = left.wide(first.high, alpha.high)
-            gamma = right.wide(first.low, beta.low)
-            delta = right.wide(first.high, beta.high, gamma.high)
-            major = delta.low.carry(first.low)
-            total = delta.high.carry(first.high, major.high)
-            north = zero.carry(alpha.low)
-            south = one.carry(gamma.low, north.high)
-            east = two.carry(major.low, south.high)
-            west = three.carry(total.low, east.high)
-            zero = north.low
-            one = south.low
-            two = east.low
-            three = west.low
-            fifth += total.high + west.high
-            const part = (two >> 2) | (three << 62)
-            const next = (three >> 2) | (fifth << 62)
-            const over = fifth >> 2
-            alpha = part.wide(five, zero)
-            beta = next.wide(five, one, alpha.high)
-            const peak = (two & 3) + over * five + beta.high
-            const extra = (peak >> 2) * five
-            gamma = alpha.low.carry(extra)
-            delta = beta.low.carry(0, gamma.high)
-            low = gamma.low
-            high = delta.low
-            top = (peak & 3) + delta.high
+            const head = state.plus(chunk(data, offset))
+            const alpha = head.dot(fourth)
+            const beta = chunk(data, offset + 16).dot(third)
+            const gamma = chunk(data, offset + 32).dot(second)
+            const delta = chunk(data, offset + 48).dot(first)
+            state = alpha.plus(beta).plus(gamma).plus(delta).reduce()
             offset += 64
         }
-        self.value.low = low
-        self.value.high = high
-        self.value.top = top
+        const next = state.pack()
+        self.value.low = next.low
+        self.value.high = next.high
+        self.value.top = next.top
         offset
     }
     fn tail(self: &var Self, data: &[u8], padded: bool) {
@@ -229,11 +239,9 @@ State : Self {
     }
     pub fn finish(self: &Self, output: &var [u8]) -> bool {
         early !self.valid || output.len() != width => false
-        const clean = canonical(self.value)
-        const low = clean.low.carry(self.pad.low)
-        const high = clean.high.carry(self.pad.high, low.high)
-        const left = low.low.little()
-        const right = high.low.little()
+        const sum = combine(canonical(self.value), self.pad)
+        const left = sum.low.little()
+        const right = sum.high.little()
         output[..8].copy(&left)
         output[8..].copy(&right)
         true
