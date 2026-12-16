@@ -1,129 +1,241 @@
-import enigma.cipher.packet
-
 pub const width: usize = 16
-const bits: u64 = 26
-const bound: u64 = (1 << bits) - 1
-const clamp: [u64; 5] = [0x3ffffff, 0x3ffff03, 0x3ffc0ff, 0x3f03fff, 0x00fffff]
+const lower: u64 = 0x0ffffffc0fffffff
+const upper: u64 = 0x0ffffffc0ffffffc
+const five: u64 = 5
+
+struct Power {
+    low: u64
+    high: u64
+    top: u64
+}
+
+Power : Copy {}
+
+struct Words {
+    low: u64
+    high: u64
+}
+
+Words : Copy {}
+
+struct Table {
+    alpha: Power
+    beta: Power
+    gamma: Power
+    delta: Power
+}
+
+Table : Copy {}
 
 pub struct State {
-    key: [u64; 5]
-    value: [u64; 5]
-    pad: [u32; 4]
+    table: Table
+    value: Power
+    pad: Words
+    scale: u64
     valid: bool
 }
 
-fn limb(data: &[u8], index: usize) -> u64 {
-    const offset = index * 3
-    const shift = (index * 2).as<u64>()
-    (packet.load(data, offset).into<u64>() >> shift) & bound
+State : Copy {}
+
+fn load(data: &[u8], offset: usize) -> u64 {
+    switch data.window<8>(offset) {
+        Option.some(part) => part.little<u64>()
+        Option.none => 0
+    }
 }
 
-fn product(value: &[u64], key: &[u64], index: usize) -> u64 {
-    const split = index + 1
-    let sum: u64 = 0
-    for part in 0..split {
-        sum += value[part] * key[index - part]
-    }
-    for part in split..key.len() {
-        sum += value[part] * key[index + key.len() - part] * 5
-    }
-    sum
+fn tighten(value: Power) -> Power {
+    const extra = (value.top >> 2) * five
+    const low = value.low.carry(extra)
+    const high = value.high.carry(0, low.high)
+    Power { low: low.low, high: high.low, top: (value.top & 3) + high.high }
 }
 
-fn reduce(value: &var [u64]) {
-    let carry: u64 = 0
-    for index in 0..value.len() {
-        const word = value[index] + carry
-        value[index] = word & bound
-        carry = word >> bits
-    }
-    value[0] += carry * 5
+fn step(value: Power, key: Power, scale: u64) -> Power {
+    const first = value.low.wide(key.low)
+    const second = value.high.wide(scale, first.low)
+    const carry = first.high + second.high
+    const third = value.low.wide(key.high, carry)
+    const fourth = value.high.wide(key.low, third.low)
+    const fifth = fourth.low.carry(value.top * scale)
+    const top = value.top * key.low + third.high + fourth.high + fifth.high
+    const extra = (top >> 2) * five
+    const low = second.low.carry(extra)
+    const high = fifth.low.carry(0, low.high)
+    Power { low: low.low, high: high.low, top: (top & 3) + high.high }
 }
 
-fn canonical(value: [u64; 5]) -> [u64; 5] {
-    let clean = value
-    reduce(&var clean)
-    reduce(&var clean)
-    let candidate: [u64; 5] = [0; 5]
-    let carry: u64 = 5
-    for index in 0..clean.len() {
-        const word = clean[index] + carry
-        candidate[index] = word & bound
-        carry = word >> bits
-    }
-    for index in 0..clean.len() {
-        clean[index] = pick(carry != 0, candidate[index], clean[index])
-    }
-    clean
+fn canonical(value: Power) -> Words {
+    const clean = tighten(value)
+    const low = clean.low.carry(five)
+    const high = clean.high.carry(0, low.high)
+    const top = clean.top + high.high
+    const flag = (top >> 2) != 0
+    Words { low: pick(flag, low.low, clean.low), high: pick(flag, high.low, clean.high) }
 }
 
-fn word(value: &[u64], index: usize) -> u64 {
-    const offset = index * 32
-    const slot = offset / bits.as<usize>()
-    const shift = (offset % bits.as<usize>()).as<u64>()
-    const joined = (value[slot] >> shift) | (value[slot + 1] << (bits - shift))
-    joined & 0xffffffff
+fn empty() -> State {
+    const zero = Power { low: 0, high: 0, top: 0 }
+    const table = Table { alpha: zero, beta: zero, gamma: zero, delta: zero }
+    State { table, value: zero, pad: Words { low: 0, high: 0 }, scale: 0, valid: false }
 }
 
 State : Self {
     pub fn start(raw: &[u8]) -> State {
-        let key: [u64; 5] = [0; 5]
-        let pad: [u32; 4] = [0; 4]
-        const value: [u64; 5] = [0; 5]
-        early raw.len() != 2 * width => State { key, value, pad, valid: false }
-        for index in 0..key.len() {
-            key[index] = limb(raw, index) & clamp[index]
-        }
-        for index in 0..pad.len() {
-            pad[index] = packet.load(raw, width + index * 4)
-        }
-        State { key, value, pad, valid: true }
+        early raw.len() != 2 * width => empty()
+        const first = Power { low: load(raw, 0) & lower, high: load(raw, 8) & upper, top: 0 }
+        const scale = (first.high >> 2) * five
+        const second = tighten(step(first, first, scale))
+        const third = tighten(step(second, first, scale))
+        const fourth = tighten(step(third, first, scale))
+        const table = Table { alpha: first, beta: second, gamma: third, delta: fourth }
+        const pad = Words { low: load(raw, 16), high: load(raw, 24) }
+        const value = Power { low: 0, high: 0, top: 0 }
+        State { table, value, pad, scale, valid: true }
     }
-    fn block(self: &var Self, data: &[u8], high: u64) {
-        for index in 0..self.value.len() {
-            self.value[index] += limb(data, index)
+    fn block(self: &var Self, low: u64, high: u64, top: u64) {
+        const first = self.value.low.carry(low)
+        const second = self.value.high.carry(high, first.high)
+        const third = self.value.top + top + second.high
+        const next = step(Power { low: first.low, high: second.low, top: third }, self.table.alpha, self.scale)
+        self.value.low = next.low
+        self.value.high = next.high
+        self.value.top = next.top
+    }
+    fn four(self: &var Self, data: &[u8]) -> usize {
+        let low = self.value.low
+        let high = self.value.high
+        let top = self.value.top
+        const fourth = self.table.delta
+        const third = self.table.gamma
+        const second = self.table.beta
+        const first = self.table.alpha
+        let offset: usize = 0
+        loop {
+            early offset + 64 > data.len() => break
+            const head = u8x16.load(data, offset).as<u64x2>()
+            const sum = low.carry(head.lane(0))
+            const carry = high.carry(head.lane(1), sum.high)
+            const lead = top + 1 + carry.high
+            let alpha = sum.low.wide(fourth.low)
+            let beta = sum.low.wide(fourth.high, alpha.high)
+            let gamma = carry.low.wide(fourth.low, beta.low)
+            let delta = carry.low.wide(fourth.high, beta.high, gamma.high)
+            let minor = sum.low.wide(fourth.top, delta.low)
+            let major = fourth.low.wide(lead, minor.low)
+            let front = carry.low.wide(fourth.top, delta.high, minor.high + major.high)
+            let total = fourth.high.wide(lead, front.low)
+            let zero = alpha.low
+            let one = gamma.low
+            let two = major.low
+            let three = total.low
+            let fifth = front.high + total.high + lead * fourth.top
+            let block = u8x16.load(data, offset + 16).as<u64x2>()
+            let left = block.lane(0)
+            let right = block.lane(1)
+            alpha = left.wide(third.low)
+            beta = left.wide(third.high, alpha.high)
+            gamma = right.wide(third.low, beta.low)
+            delta = right.wide(third.high, beta.high, gamma.high)
+            minor = left.wide(third.top, delta.low)
+            major = minor.low.carry(third.low)
+            front = right.wide(third.top, delta.high, minor.high + major.high)
+            total = front.low.carry(third.high)
+            let north = zero.carry(alpha.low)
+            let south = one.carry(gamma.low, north.high)
+            let east = two.carry(major.low, south.high)
+            let west = three.carry(total.low, east.high)
+            zero = north.low
+            one = south.low
+            two = east.low
+            three = west.low
+            fifth += front.high + total.high + third.top + west.high
+            block = u8x16.load(data, offset + 32).as<u64x2>()
+            left = block.lane(0)
+            right = block.lane(1)
+            alpha = left.wide(second.low)
+            beta = left.wide(second.high, alpha.high)
+            gamma = right.wide(second.low, beta.low)
+            delta = right.wide(second.high, beta.high, gamma.high)
+            minor = left.wide(second.top, delta.low)
+            major = minor.low.carry(second.low)
+            front = right.wide(second.top, delta.high, minor.high + major.high)
+            total = front.low.carry(second.high)
+            north = zero.carry(alpha.low)
+            south = one.carry(gamma.low, north.high)
+            east = two.carry(major.low, south.high)
+            west = three.carry(total.low, east.high)
+            zero = north.low
+            one = south.low
+            two = east.low
+            three = west.low
+            fifth += front.high + total.high + second.top + west.high
+            block = u8x16.load(data, offset + 48).as<u64x2>()
+            left = block.lane(0)
+            right = block.lane(1)
+            alpha = left.wide(first.low)
+            beta = left.wide(first.high, alpha.high)
+            gamma = right.wide(first.low, beta.low)
+            delta = right.wide(first.high, beta.high, gamma.high)
+            major = delta.low.carry(first.low)
+            total = delta.high.carry(first.high, major.high)
+            north = zero.carry(alpha.low)
+            south = one.carry(gamma.low, north.high)
+            east = two.carry(major.low, south.high)
+            west = three.carry(total.low, east.high)
+            zero = north.low
+            one = south.low
+            two = east.low
+            three = west.low
+            fifth += total.high + west.high
+            const part = (two >> 2) | (three << 62)
+            const next = (three >> 2) | (fifth << 62)
+            const over = fifth >> 2
+            alpha = part.wide(five, zero)
+            beta = next.wide(five, one, alpha.high)
+            const peak = (two & 3) + over * five + beta.high
+            const extra = (peak >> 2) * five
+            gamma = alpha.low.carry(extra)
+            delta = beta.low.carry(0, gamma.high)
+            low = gamma.low
+            high = delta.low
+            top = (peak & 3) + delta.high
+            offset += 64
         }
-        self.value[4] += high << (128 - 4 * bits)
-        let next: [u64; 5] = [0; 5]
-        for index in 0..next.len() {
-            next[index] = product(&self.value, &self.key, index)
-        }
-        reduce(&var next)
-        for index in 0..next.len() {
-            self.value[index] = next[index]
-        }
+        self.value.low = low
+        self.value.high = high
+        self.value.top = top
+        offset
     }
     fn tail(self: &var Self, data: &[u8], padded: bool) {
         let block: [u8; 16] = [0; 16]
-        for index in 0..data.len() {
-            block[index] = data[index]
-        }
-        early padded => self.block(&block, 1)
+        block[..data.len()].copy(data)
+        early padded => self.block(load(&block, 0), load(&block, 8), 1)
         block[data.len()] = 1
-        self.block(&block, 0)
+        self.block(load(&block, 0), load(&block, 8), 0)
     }
     fn feed(self: &var Self, data: &[u8], padded: bool) {
-        const full = data.len() / width * width
-        for index in 0..full / width {
-            const offset = index * width
-            self.block(&data[offset..offset + width], 1)
+        let offset = self.four(data)
+        loop {
+            early offset + width > data.len() => break
+            self.block(load(data, offset), load(data, offset + 8), 1)
+            offset += width
         }
-        early full == data.len()
-        self.tail(&data[full..], padded)
+        early offset == data.len()
+        self.tail(&data[offset..], padded)
     }
     pub fn padded(self: &var Self, data: &[u8]) {
         self.feed(data, true)
     }
     pub fn finish(self: &Self, output: &var [u8]) -> bool {
         early !self.valid || output.len() != width => false
-        const value = canonical(self.value)
-        let carry: u64 = 0
-        for index in 0..self.pad.len() {
-            const sum = word(&value, index) + self.pad[index].into<u64>() + carry
-            const offset = index * 4
-            packet.store(sum, &var output[offset..offset + 4])
-            carry = sum >> 32
-        }
+        const clean = canonical(self.value)
+        const low = clean.low.carry(self.pad.low)
+        const high = clean.high.carry(self.pad.high, low.high)
+        const left = low.low.little()
+        const right = high.low.little()
+        output[..8].copy(&left)
+        output[8..].copy(&right)
         true
     }
 }

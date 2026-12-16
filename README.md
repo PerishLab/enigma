@@ -7,7 +7,7 @@
 | 模块 | 能力 | 时序边界 |
 | --- | --- | --- |
 | `mask` | 字节掩码、选择与比较 | `mask.equal` 扫描等长输入的全部字节，长度可公开 |
-| `hash`、`digest` | SHA-256、SHA-512 | 消息长度决定处理块数 |
+| `hash`、`digest` | SHA-256、SHA-512 及 4 路并行 `digest.quad` | 消息长度决定处理块数 |
 | `tag`、`derive` | HMAC 和 HKDF，使用 SHA-256 或 SHA-512 | 密钥、摘要及标签字节使用固定流程，工作量随公开长度变化 |
 | `cipher` | ChaCha20-Poly1305、AES-128-GCM、AES-256-GCM | 密钥与标签比较路径使用固定流程，认证失败时清零输出 |
 | `curve` | X25519 密钥协商及 Ed25519 签名、验签 | 秘密标量运算使用固定步数和 `pick` 无分支选择，公开输入校验可提前拒绝 |
@@ -28,9 +28,9 @@
 
 ## 调用
 
-- `import enigma.hash` 后调用 `hash.digest(&message)` 获取 32 字节 SHA-256 摘要。SHA-512 使用 `enigma.digest` 的 `digest.digest`。
-- `enigma.tag.short` 和 `enigma.tag.long` 分别计算 HMAC-SHA-256 和 HMAC-SHA-512。HKDF 对应 `enigma.derive.Small` 和 `enigma.derive.Large` 的 `extract` 与 `expand`。
-- `enigma.cipher.aead` 和 `enigma.cipher.gcm` 提供 `seal` 与 `open`。通过 `enigma.cipher.packet.Input` 传入密钥、nonce 和附加认证数据，只有 `open` 返回 `true` 时才使用明文。
+- `import enigma.hash` 后调用 `hash.digest(&message)` 获取 32 字节 SHA-256 摘要。SHA-512 使用 `enigma.digest` 的 `digest.digest`，四路并行批量摘要使用 `digest.quad(digest.Batch { ... })`。
+- `enigma.tag.short` 和 `enigma.tag.long` 分别计算 HMAC-SHA-256 和 HMAC-SHA-512，`tag.Short`、`tag.Long` 缓存内外垫中间态供复用。HKDF 对应 `enigma.derive.Small` 和 `enigma.derive.Large` 的 `extract` 与 `expand`。
+- `enigma.cipher.aead` 和 `enigma.cipher.gcm` 除 `seal` 与 `open` 外，还提供就地免堆分配的自由函数 `protect(buffer: &var [u8], input: packet.Input, code: &var [u8]) -> bool` 与 `recover(buffer: &var [u8], input: packet.Input, code: packet.Tag) -> bool`（`packet.Tag { bytes: &[u8] }` 接收任意动态长度标签切片并恒定时间校验 16 字节标签），以及可复用会话类型 `Cipher`（`Cipher.start(raw: &[u8]) -> Cipher`、`ready(&self) -> bool`、`protect(&self, frame: packet.Nonce, buffer: &var [u8], code: &var [u8]) -> bool`、`recover(&self, frame: packet.Nonce, buffer: &var [u8], code: &[u8]) -> bool`）。只有 `open` 或 `recover` 返回 `true` 时才使用明文，认证失败时与成功路径执行等量解密后恒定时间清零输出缓冲区。
 - `enigma.curve.exchange.agree` 计算 X25519 共享值。`enigma.curve.edwards` 提供 `public`、`sign` 和 `verify`。
 - `enigma.verify.signature.verify(public, message, signature)` 接收 65 字节 SEC1 非压缩公钥及 64 字节大端 `r || s`，内部计算 SHA-256。证书调用方负责解析和验证签名的 DER 编码，并将两个整数分别补足至 32 字节。
 - `enigma.verify.modulus.Key` 接收无前导零的大端模数和指数，模数须为 2048 至 4096 位，签名须与模数等长。`enigma.verify.padding.short(message, signature, key)` 和 `.long` 分别以 SHA-256 和 SHA-512 检查完整 PKCS#1 v1.5 编码。`enigma.verify.salt.short` 和 `.long` 使用相同参数顺序及对应的 MGF1，盐长度分别为 32 和 64 字节。

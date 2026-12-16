@@ -12,27 +12,35 @@ Input : Copy {}
 
 pub struct Small {
     key: [u8; 32]
+    state: tag.Short
     valid: bool
 }
 
 pub struct Large {
     key: [u8; 64]
+    state: tag.Long
     valid: bool
+}
+
+fn make(key: [u8; 32]) -> Small {
+    Small { key, state: tag.Short.start(&key), valid: true }
+}
+
+fn build(key: [u8; 64]) -> Large {
+    Large { key, state: tag.Long.start(&key), valid: true }
 }
 
 Small : Self {
     pub fn extract(salt: &[u8], secret: &[u8]) -> Small {
         const zeros: [u8; 32] = [0; 32]
-        early salt.len() == 0 => Small { key: tag.short(&zeros, secret), valid: true }
-        Small { key: tag.short(salt, secret), valid: true }
+        early salt.len() == 0 => make(tag.short(&zeros, secret))
+        make(tag.short(salt, secret))
     }
     pub fn from(raw: &[u8]) -> Small {
         let key: [u8; 32] = [0; 32]
-        early raw.len() != hash.size => Small { key, valid: false }
-        for index in 0..hash.size {
-            key[index] = raw[index]
-        }
-        Small { key, valid: true }
+        early raw.len() != hash.size => Small { key, state: tag.Short.start(&key), valid: false }
+        key.copy(raw)
+        Small { key, state: tag.Short.start(&key), valid: true }
     }
     pub fn bytes(self: &Self) -> [u8; 32] {
         self.key
@@ -43,7 +51,6 @@ Small : Self {
     pub fn expand(self: &Self, info: &[u8], output: &var [u8]) -> bool {
         early !self.valid || output.len() > limit * hash.size => false
         early output.len() == 0 => true
-        const state = tag.Short.start(&self.key)
         let prior: [u8; 32] = [0; 32]
         let used: usize = 0
         let written: usize = 0
@@ -51,13 +58,12 @@ Small : Self {
         loop {
             early written >= output.len() => break
             const mark: [u8; 1] = [round.as<u8>()]
-            prior = state.parts(tag.Parts { head: &prior[..used], body: info, tail: &mark })
+            prior = self.state.parts(tag.Parts { head: &prior[..used], body: info, tail: &mark })
             used = hash.size
-            for index in 0..hash.size {
-                early written >= output.len() => break
-                output[written] = prior[index]
-                written += 1
-            }
+            const rest = output.len() - written
+            const take = pick(rest < hash.size, rest, hash.size)
+            output[written..written + take].copy(&prior[..take])
+            written += take
             round += 1
         }
         true
@@ -71,16 +77,14 @@ Small : Self {
 Large : Self {
     pub fn extract(salt: &[u8], secret: &[u8]) -> Large {
         const zeros: [u8; 64] = [0; 64]
-        early salt.len() == 0 => Large { key: tag.long(&zeros, secret), valid: true }
-        Large { key: tag.long(salt, secret), valid: true }
+        early salt.len() == 0 => build(tag.long(&zeros, secret))
+        build(tag.long(salt, secret))
     }
     pub fn from(raw: &[u8]) -> Large {
         let key: [u8; 64] = [0; 64]
-        early raw.len() != digest.size => Large { key, valid: false }
-        for index in 0..digest.size {
-            key[index] = raw[index]
-        }
-        Large { key, valid: true }
+        early raw.len() != digest.size => Large { key, state: tag.Long.start(&key), valid: false }
+        key.copy(raw)
+        Large { key, state: tag.Long.start(&key), valid: true }
     }
     pub fn bytes(self: &Self) -> [u8; 64] {
         self.key
@@ -91,7 +95,6 @@ Large : Self {
     pub fn expand(self: &Self, info: &[u8], output: &var [u8]) -> bool {
         early !self.valid || output.len() > limit * digest.size => false
         early output.len() == 0 => true
-        const state = tag.Long.start(&self.key)
         let prior: [u8; 64] = [0; 64]
         let used: usize = 0
         let written: usize = 0
@@ -99,13 +102,12 @@ Large : Self {
         loop {
             early written >= output.len() => break
             const mark: [u8; 1] = [round.as<u8>()]
-            prior = state.parts(tag.Parts { head: &prior[..used], body: info, tail: &mark })
+            prior = self.state.parts(tag.Parts { head: &prior[..used], body: info, tail: &mark })
             used = digest.size
-            for index in 0..digest.size {
-                early written >= output.len() => break
-                output[written] = prior[index]
-                written += 1
-            }
+            const rest = output.len() - written
+            const take = pick(rest < digest.size, rest, digest.size)
+            output[written..written + take].copy(&prior[..take])
+            written += take
             round += 1
         }
         true
