@@ -194,7 +194,7 @@ pub fn pair(left: &[u8; 32], right: &[u8; 32], peer: &point.Point) -> point.Poin
         const index = limit - 1 - round
         const alpha = first[index]
         const beta = second[index]
-        state.march(round, alpha != 0 || beta != 0)
+        state.march(round, alpha != 0 || beta != 0 || index == 0)
         state.merge(alpha, beta != 0 || index == 0)
         state.blend(beta, &entries, index == 0)
     }
