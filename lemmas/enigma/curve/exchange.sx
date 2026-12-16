@@ -1,11 +1,10 @@
 import enigma.cipher.packet
-import enigma.curve.field
+import enigma.curve.{base, field, power}
 import enigma.mask
 
 pub const size: usize = 32
 const bits: usize = 255
 const factor: u64 = 121665
-const origin: u8 = 9
 
 struct Ladder {
     base: field.Element
@@ -19,39 +18,56 @@ Ladder : Copy {}
 
 Ladder : Self {
     fn start(point: &[u8]) -> Ladder {
-        const base = field.Element.load(point)
+        const origin = field.Element.load(point)
         Ladder {
-            base,
+            base: origin,
             near: field.Element.from(1),
             norm: field.Element.from(0),
-            far: base,
+            far: origin,
             scale: field.Element.from(1),
         }
     }
     fn flip(self: &var Self, flag: u64) {
-        field.exchange(&var self.near, &var self.far, flag)
-        field.exchange(&var self.norm, &var self.scale, flag)
+        self.near.swap(&var self.far, flag)
+        self.norm.swap(&var self.scale, flag)
     }
     fn step(self: &var Self) {
-        const sum = self.near.add(self.norm)
-        const square = sum.square()
-        const diff = self.near.subtract(self.norm)
-        const other = diff.square()
-        const delta = square.subtract(other)
-        const upper = self.far.add(self.scale)
-        const lower = self.far.subtract(self.scale)
-        const left = lower.multiply(sum)
-        const right = upper.multiply(diff)
-        const total = left.add(right)
-        const gap = left.subtract(right).square()
-        const bias = square.add(field.Element.from(factor).multiply(delta))
-        total.compose(&total, &var self.far)
+        let sum = field.Element.from(0)
+        let square = field.Element.from(0)
+        let diff = field.Element.from(0)
+        let other = field.Element.from(0)
+        let delta = field.Element.from(0)
+        let upper = field.Element.from(0)
+        let lower = field.Element.from(0)
+        let left = field.Element.from(0)
+        let right = field.Element.from(0)
+        let total = field.Element.from(0)
+        let gap = field.Element.from(0)
+        let bias = field.Element.from(0)
+        self.near.sum(&self.norm, &var sum)
+        power.square(&sum, &var square)
+        self.near.diff(&self.norm, &var diff)
+        power.square(&diff, &var other)
+        square.diff(&other, &var delta)
+        self.far.sum(&self.scale, &var upper)
+        self.far.diff(&self.scale, &var lower)
+        lower.compose(&sum, &var left)
+        upper.compose(&diff, &var right)
+        left.sum(&right, &var total)
+        left.diff(&right, &var bias)
+        power.square(&bias, &var gap)
+        delta.scale(factor, &var left)
+        square.sum(&left, &var bias)
+        power.square(&total, &var self.far)
         self.base.compose(&gap, &var self.scale)
         square.compose(&other, &var self.near)
         delta.compose(&bias, &var self.norm)
     }
     fn finish(self: &Self) -> [u8; 32] {
-        self.near.multiply(self.norm.invert()).encode()
+        const unit = power.invert(&self.norm)
+        let output = field.Element.from(0)
+        self.near.compose(&unit, &var output)
+        output.encode()
     }
     fn run(self: &var Self, secret: &[u8]) -> [u8; 32] {
         const key = field.clamp(secret)
@@ -78,10 +94,9 @@ pub fn scalar(secret: &[u8], point: &[u8], output: &var [u8]) -> bool {
 }
 
 pub fn public(secret: &[u8; 32], output: &var [u8; 32]) {
-    let base: [u8; 32] = [0; 32]
-    base[0] = origin
-    let state = Ladder.start(&base)
-    const result = state.run(secret)
+    const key = field.clamp(secret)
+    const point = base.fixed(&key)
+    const result = point.lane()
     packet.copy(&result, output)
 }
 

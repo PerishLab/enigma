@@ -1,7 +1,7 @@
 import enigma.{digest, hash, mask}
 import enigma.verify.modulus
 
-const narrow: [u8; 19] = [
+const compact: [u8; 19] = [
     0x30,
     0x31,
     0x30,
@@ -23,7 +23,7 @@ const narrow: [u8; 19] = [
     0x20,
 ]
 
-const wide: [u8; 19] = [
+const extended: [u8; 19] = [
     0x30,
     0x51,
     0x30,
@@ -48,6 +48,13 @@ const wide: [u8; 19] = [
 const framing: usize = 3
 const padding: usize = 8
 
+pub view Input {
+    pub message: &[u8]
+    pub signature: &[u8]
+}
+
+Input : Copy {}
+
 fn equal(encoded: &[u8; 512], prefix: &[u8; 19], checksum: &[u8], length: usize) -> bool {
     const suffix = prefix.len() + checksum.len()
     early length < framing + padding + suffix => false
@@ -70,12 +77,26 @@ pub fn short(message: &[u8], signature: &[u8], key: modulus.Key) -> bool {
     let encoded: [u8; 512] = [0; 512]
     early modulus.recover(key, signature, &var encoded) == 0 => false
     const checksum = hash.digest(message)
-    equal(&encoded, &narrow, &checksum, signature.len())
+    equal(&encoded, &compact, &checksum, signature.len())
 }
 
 pub fn long(message: &[u8], signature: &[u8], key: modulus.Key) -> bool {
     let encoded: [u8; 512] = [0; 512]
     early modulus.recover(key, signature, &var encoded) == 0 => false
     const checksum = digest.digest(message)
-    equal(&encoded, &wide, &checksum, signature.len())
+    equal(&encoded, &extended, &checksum, signature.len())
+}
+
+pub fn narrow(input: Input, key: &modulus.Prepared) -> bool {
+    let encoded: [u8; 512] = [0; 512]
+    early key.recover(input.signature, &var encoded) == 0 => false
+    const checksum = hash.digest(input.message)
+    equal(&encoded, &compact, &checksum, input.signature.len())
+}
+
+pub fn wide(input: Input, key: &modulus.Prepared) -> bool {
+    let encoded: [u8; 512] = [0; 512]
+    early key.recover(input.signature, &var encoded) == 0 => false
+    const checksum = digest.digest(input.message)
+    equal(&encoded, &extended, &checksum, input.signature.len())
 }

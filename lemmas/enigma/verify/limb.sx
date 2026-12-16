@@ -64,9 +64,10 @@ pub fn subtract(left: &[u64], right: &[u64], count: usize, output: &var [u64]) -
 }
 
 pub fn less(left: &[u64], right: &[u64]) -> bool {
-    let borrow: u64 = 0
-    for index in 0..left.len() {
-        borrow = left[index].borrow(right[index], borrow).high
+    const count = left.len()
+    for step in 0..count {
+        const index = count - 1 - step
+        early left[index] != right[index] => left[index] < right[index]
     }
-    borrow != 0
+    false
 }

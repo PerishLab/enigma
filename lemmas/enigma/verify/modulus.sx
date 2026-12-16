@@ -10,6 +10,17 @@ pub view Key {
 
 Key : Copy {}
 
+pub struct Prepared {
+    group: ring.Ring
+    squared: limb.Number
+    exponent: limb.Number
+    length: usize
+    size: usize
+    bits: usize
+}
+
+Prepared : Copy {}
+
 fn bits(bytes: &[u8]) -> usize {
     let leading: usize = 0
     for index in 0..8 {
@@ -25,22 +36,65 @@ fn valid(exponent: &[u8], length: usize) -> bool {
     exponent.len() > 1 || exponent[0] >= 3
 }
 
+fn standard(exponent: &limb.Number, size: usize) -> bool {
+    size == 17 && exponent.words[0] == 65537
+}
+
+Prepared : Self {
+    pub fn from(key: Key) -> Prepared {
+        const zero = limb.Number.from(0)
+        const empty = Prepared {
+            group: ring.Ring.from(zero, 0),
+            squared: zero,
+            exponent: zero,
+            length: 0,
+            size: 0,
+            bits: 0,
+        }
+        const length = key.modulus.len()
+        early length < minimum / 8 || length > capacity => empty
+        early key.modulus[0] == 0 || (key.modulus[length - 1] & 1) == 0 => empty
+        const size = bits(key.modulus)
+        early size < minimum || !valid(key.exponent, length) => empty
+        const modulus = limb.Number.load(key.modulus)
+        const exponent = limb.Number.load(key.exponent)
+        const count = (length + limb.octets - 1) / limb.octets
+        early !exponent.less(&modulus, count) => empty
+        const group = ring.Ring.from(modulus, count)
+        let squared = limb.Number.from(0)
+        group.squared(size, &var squared.words)
+        Prepared {
+            group,
+            squared,
+            exponent,
+            length,
+            size,
+            bits: bits(key.exponent),
+        }
+    }
+    pub fn ready(self: &Self) -> bool {
+        self.size != 0
+    }
+    pub fn recover(self: &Self, signature: &[u8], output: &var [u8; 512]) -> usize {
+        early self.size == 0 || signature.len() != self.length => 0
+        let code = limb.Number.load(signature)
+        early !code.less(&self.group.modulus, self.group.count) => 0
+        let base = limb.Number.from(0)
+        self.group.multiply(ring.Operands { left: &code.words, right: &self.squared.words }, &var base.words)
+        let value = limb.Number.from(0)
+        self.raise(&base.words, &var value.words)
+        self.group.decode(&value.words, &var code.words)
+        code.store(&var output[..self.length])
+        self.size
+    }
+    fn raise(self: &Self, base: &[u64], target: &var [u64]) {
+        early standard(&self.exponent, self.bits) => self.group.fixed(base, target)
+        self.group.power(base, ring.Power { value: &self.exponent.words, bits: self.bits }, ring.Target { words: target })
+    }
+}
+
 pub fn recover(key: Key, signature: &[u8], output: &var [u8; 512]) -> usize {
-    const length = key.modulus.len()
-    early length < minimum / 8 || length > capacity || signature.len() != length => 0
-    early key.modulus[0] == 0 || (key.modulus[length - 1] & 1) == 0 => 0
-    const size = bits(key.modulus)
-    early size < minimum || !valid(key.exponent, length) => 0
-    const modulus = limb.Number.load(key.modulus)
-    let code = limb.Number.load(signature)
-    const exponent = limb.Number.load(key.exponent)
-    const count = (length + limb.octets - 1) / limb.octets
-    early !code.less(&modulus, count) || !exponent.less(&modulus, count) => 0
-    const group = ring.Ring.from(modulus, count)
-    group.scale(&var code.words)
-    let value = limb.Number.from(0)
-    group.power(&code.words, ring.Power { value: &exponent.words, bits: bits(key.exponent) }, ring.Target { words: &var value.words })
-    group.decode(&value.words, &var code.words)
-    code.store(&var output[..length])
-    size
+    const state = Prepared.from(key)
+    early !state.ready() => 0
+    state.recover(signature, output)
 }

@@ -1,0 +1,254 @@
+const low: u64 = 0xffffffffffffffff
+const next: u64 = 0x00000000ffffffff
+const middle: u64 = 0
+const high: u64 = 0xffffffff00000001
+
+pub struct Word {
+    pub zero: u64
+    pub one: u64
+    pub two: u64
+    pub three: u64
+}
+
+Word : Copy {}
+
+fn read(bytes: &[u8], offset: usize) -> u64 {
+    let value: u64 = 0
+    for index in 0..8 {
+        value = (value << 8) | bytes[offset + index].into<u64>()
+    }
+    value
+}
+
+Word : Self {
+    fn clear(self: &var Self) {
+        *self = Word.from(0)
+    }
+    pub fn from(value: u64) -> Word {
+        Word { zero: value, one: 0, two: 0, three: 0 }
+    }
+    pub fn unit(value: u64) -> Word {
+        Word { zero: value, one: 0xffffffff00000000, two: 0xffffffffffffffff, three: 0xfffffffe }
+    }
+    pub fn raw(words: &[u64; 4], offset: usize) -> Word {
+        const zero = offset
+        const one = offset + 1
+        const two = offset + 2
+        const three = offset + 3
+        Word { zero: words[zero], one: words[one], two: words[two], three: words[three] }
+    }
+    pub fn load(bytes: &[u8]) -> Word {
+        Word {
+            zero: read(bytes, 24),
+            one: read(bytes, 16),
+            two: read(bytes, 8),
+            three: read(bytes, 0),
+        }
+    }
+    pub fn empty(self: &Self) -> bool {
+        (self.zero | self.one | self.two | self.three) == 0
+    }
+    pub fn equal(self: &Self, other: &Word) -> bool {
+        ((self.zero ^ other.zero) | (self.one ^ other.one) | (self.two ^ other.two) | (self.three ^ other.three)) == 0
+    }
+    pub fn valid(self: &Self) -> bool {
+        const first = self.zero.borrow(low)
+        const second = self.one.borrow(next, first.high)
+        const third = self.two.borrow(middle, second.high)
+        self.three.borrow(high, third.high).high != 0
+    }
+    pub fn add(self: &Self, other: &Word, output: &var Word) {
+        const first = self.zero.carry(other.zero)
+        const second = self.one.carry(other.one, first.high)
+        const third = self.two.carry(other.two, second.high)
+        const fourth = self.three.carry(other.three, third.high)
+        const alpha = first.low.borrow(low)
+        const beta = second.low.borrow(next, alpha.high)
+        const gamma = third.low.borrow(middle, beta.high)
+        const delta = fourth.low.borrow(high, gamma.high)
+        const keep = fourth.high == 0 && delta.high != 0
+        output.zero = pick(keep, first.low, alpha.low)
+        output.one = pick(keep, second.low, beta.low)
+        output.two = pick(keep, third.low, gamma.low)
+        output.three = pick(keep, fourth.low, delta.low)
+    }
+    pub fn double(self: &Self, output: &var Word) {
+        const carry = self.three >> 63
+        const three = (self.three << 1) | (self.two >> 63)
+        const two = (self.two << 1) | (self.one >> 63)
+        const one = (self.one << 1) | (self.zero >> 63)
+        const zero = self.zero << 1
+        const alpha = zero.borrow(low)
+        const beta = one.borrow(next, alpha.high)
+        const gamma = two.borrow(middle, beta.high)
+        const delta = three.borrow(high, gamma.high)
+        const keep = carry == 0 && delta.high != 0
+        output.zero = pick(keep, zero, alpha.low)
+        output.one = pick(keep, one, beta.low)
+        output.two = pick(keep, two, gamma.low)
+        output.three = pick(keep, three, delta.low)
+    }
+    pub fn shift(self: &var Self) {
+        const carry = self.three >> 63
+        const three = (self.three << 1) | (self.two >> 63)
+        const two = (self.two << 1) | (self.one >> 63)
+        const one = (self.one << 1) | (self.zero >> 63)
+        const zero = self.zero << 1
+        const alpha = zero.borrow(low)
+        const beta = one.borrow(next, alpha.high)
+        const gamma = two.borrow(middle, beta.high)
+        const delta = three.borrow(high, gamma.high)
+        const keep = carry == 0 && delta.high != 0
+        self.zero = pick(keep, zero, alpha.low)
+        self.one = pick(keep, one, beta.low)
+        self.two = pick(keep, two, gamma.low)
+        self.three = pick(keep, three, delta.low)
+    }
+    pub fn subtract(self: &Self, other: &Word, output: &var Word) {
+        const first = self.zero.borrow(other.zero)
+        const second = self.one.borrow(other.one, first.high)
+        const third = self.two.borrow(other.two, second.high)
+        const fourth = self.three.borrow(other.three, third.high)
+        output.zero = first.low
+        output.one = second.low
+        output.two = third.low
+        output.three = fourth.low
+        early fourth.high == 0
+        const alpha = output.zero.carry(low)
+        const beta = output.one.carry(next, alpha.high)
+        const gamma = output.two.carry(middle, beta.high)
+        const delta = output.three.carry(high, gamma.high)
+        output.zero = alpha.low
+        output.one = beta.low
+        output.two = gamma.low
+        output.three = delta.low
+    }
+    pub fn negate(self: &Self, output: &var Word) {
+        early self.empty() => output.clear()
+        const first = low.borrow(self.zero)
+        const second = next.borrow(self.one, first.high)
+        const third = middle.borrow(self.two, second.high)
+        const fourth = high.borrow(self.three, third.high)
+        output.zero = first.low
+        output.one = second.low
+        output.two = third.low
+        output.three = fourth.low
+    }
+    pub fn compose(self: &Self, other: &Word, output: &var Word) {
+        let zero: u64 = 0
+        let one: u64 = 0
+        let two: u64 = 0
+        let three: u64 = 0
+        let top: u64 = 0
+        const factors: [u64; 4] = [other.zero, other.one, other.two, other.three]
+        for index in 0..4 {
+            const factor = factors[index]
+            let step = self.zero.wide(factor, zero)
+            zero = step.low
+            step = self.one.wide(factor, one, step.high)
+            one = step.low
+            step = self.two.wide(factor, two, step.high)
+            two = step.low
+            step = self.three.wide(factor, three, step.high)
+            three = step.low
+            const extra = top.carry(step.high)
+            const limb = zero
+            const under = limb << 32
+            const over = limb >> 32
+            const diff = limb.borrow(under)
+            const lift = limb - over - diff.high
+            const alpha = one.carry(under)
+            const beta = two.carry(over, alpha.high)
+            const gamma = three.carry(diff.low, beta.high)
+            const delta = extra.low.carry(lift, gamma.high)
+            zero = alpha.low
+            one = beta.low
+            two = gamma.low
+            three = delta.low
+            top = extra.high + delta.high
+        }
+        const first = zero.borrow(low)
+        const second = one.borrow(next, first.high)
+        const third = two.borrow(middle, second.high)
+        const fourth = three.borrow(high, third.high)
+        const keep = top == 0 && fourth.high != 0
+        output.zero = pick(keep, zero, first.low)
+        output.one = pick(keep, one, second.low)
+        output.two = pick(keep, two, third.low)
+        output.three = pick(keep, three, fourth.low)
+    }
+    pub fn square(self: &Self, output: &var Word) {
+        const first = self.zero
+        const second = self.one
+        const third = self.two
+        const fourth = self.three
+        let step = first.wide(second)
+        let one = step.low
+        step = first.wide(third, step.high)
+        let two = step.low
+        step = first.wide(fourth, step.high)
+        let three = step.low
+        let four = step.high
+        step = second.wide(third, three)
+        three = step.low
+        step = second.wide(fourth, four, step.high)
+        four = step.low
+        let five = step.high
+        step = third.wide(fourth, five)
+        five = step.low
+        let six = step.high
+        let seven = six >> 63
+        six = (six << 1) | (five >> 63)
+        five = (five << 1) | (four >> 63)
+        four = (four << 1) | (three >> 63)
+        three = (three << 1) | (two >> 63)
+        two = (two << 1) | (one >> 63)
+        one = one << 1
+        step = first.wide(first)
+        let zero = step.low
+        let sum = one.carry(step.high)
+        one = sum.low
+        step = second.wide(second, two, sum.high)
+        two = step.low
+        sum = three.carry(step.high)
+        three = sum.low
+        step = third.wide(third, four, sum.high)
+        four = step.low
+        sum = five.carry(step.high)
+        five = sum.low
+        step = fourth.wide(fourth, six, sum.high)
+        six = step.low
+        seven += step.high
+        for _ in 0..4 {
+            const limb = zero
+            const under = limb << 32
+            const over = limb >> 32
+            const diff = limb.borrow(under)
+            const lift = limb - over - diff.high
+            const alpha = one.carry(under)
+            const beta = two.carry(over, alpha.high)
+            const gamma = three.carry(diff.low, beta.high)
+            zero = alpha.low
+            one = beta.low
+            two = gamma.low
+            three = lift + gamma.high
+        }
+        const alpha = zero.carry(four)
+        const beta = one.carry(five, alpha.high)
+        const gamma = two.carry(six, beta.high)
+        const delta = three.carry(seven, gamma.high)
+        const head = alpha.low.borrow(low)
+        const tail = beta.low.borrow(next, head.high)
+        const upper = gamma.low.borrow(middle, tail.high)
+        const lower = delta.low.borrow(high, upper.high)
+        const keep = delta.high == 0 && lower.high != 0
+        output.zero = pick(keep, alpha.low, head.low)
+        output.one = pick(keep, beta.low, tail.low)
+        output.two = pick(keep, gamma.low, upper.low)
+        output.three = pick(keep, delta.low, lower.low)
+    }
+    pub fn scale(self: &Self, output: &var Word) {
+        const factor = Word { zero: 3, one: 0xfffffffbffffffff, two: 0xfffffffffffffffe, three: 0x4fffffffd }
+        self.compose(&factor, output)
+    }
+}

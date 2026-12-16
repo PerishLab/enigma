@@ -1,0 +1,106 @@
+import enigma.curve.field
+
+const shift: u64 = 51
+const bits: u64 = 0x7ffffffffffff
+const prime: u64 = 19
+
+struct Chain {
+    small: field.Element
+    power: field.Element
+}
+
+pub fn square(value: &field.Element, output: &var field.Element) {
+    const upper: u64 = 13
+    const fold: u64 = 38
+    const twice = value.zero * 2
+    const double = value.one * 2
+    const broad = value.three * fold
+    const wide = value.four * fold
+    const start = value.zero
+    let left = start.wide(start)
+    let right = value.one.wide(wide)
+    let high = left.high + right.high
+    left = value.two.wide(broad, left.low, right.low)
+    high += left.high
+    output.zero = (left.low << upper) >> upper
+    let extra = (left.low >> shift) | (high << upper)
+    left = value.one.wide(twice, extra)
+    right = value.two.wide(wide)
+    high = left.high + right.high
+    left = value.three.wide(value.three * prime, left.low, right.low)
+    high += left.high
+    output.one = (left.low << upper) >> upper
+    extra = (left.low >> shift) | (high << upper)
+    left = value.two.wide(twice, extra)
+    const middle = value.one
+    right = middle.wide(middle)
+    high = left.high + right.high
+    left = value.three.wide(wide, left.low, right.low)
+    high += left.high
+    output.two = (left.low << upper) >> upper
+    extra = (left.low >> shift) | (high << upper)
+    left = value.three.wide(twice, extra)
+    right = value.two.wide(double)
+    high = left.high + right.high
+    left = value.four.wide(value.four * prime, left.low, right.low)
+    high += left.high
+    output.three = (left.low << upper) >> upper
+    extra = (left.low >> shift) | (high << upper)
+    left = value.four.wide(twice, extra)
+    right = value.three.wide(double)
+    high = left.high + right.high
+    const center = value.two
+    left = center.wide(center, left.low, right.low)
+    high += left.high
+    output.four = (left.low << upper) >> upper
+    extra = (left.low >> shift) | (high << upper)
+    const wrap = output.zero + extra * prime
+    output.zero = (wrap << upper) >> upper
+    output.one += wrap >> shift
+}
+
+fn repeat(times: usize, value: &field.Element) -> field.Element {
+    let current = *value
+    let next = field.Element.from(0)
+    for _ in 0..times {
+        square(&current, &var next)
+        current = next
+    }
+    current
+}
+
+fn step(times: usize, value: &field.Element, factor: &field.Element) -> field.Element {
+    const raised = repeat(times, value)
+    let output = field.Element.from(0)
+    raised.compose(factor, &var output)
+    output
+}
+
+fn chain(times: usize, value: &field.Element) -> Chain {
+    let two = field.Element.from(0)
+    square(value, &var two)
+    const eight = repeat(2, &two)
+    let nine = field.Element.from(0)
+    eight.compose(value, &var nine)
+    let small = field.Element.from(0)
+    nine.compose(&two, &var small)
+    const five = step(1, &small, &nine)
+    const ten = step(5, &five, &five)
+    const wide = step(10, &ten, &ten)
+    const deep = step(20, &wide, &wide)
+    const long = step(10, &deep, &ten)
+    const high = step(50, &long, &long)
+    const double = step(100, &high, &high)
+    const power = step(times, &double, &long)
+    Chain { small, power }
+}
+
+pub fn invert(value: &field.Element) -> field.Element {
+    const parts = chain(50, value)
+    step(5, &parts.power, &parts.small)
+}
+
+pub fn root(value: &field.Element) -> field.Element {
+    const parts = chain(50, value)
+    step(2, &parts.power, value)
+}

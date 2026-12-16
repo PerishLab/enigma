@@ -5,6 +5,13 @@ const tail: u8 = 0xbc
 const counter: usize = 4
 const zeros: usize = 8
 
+pub view Input {
+    pub message: &[u8]
+    pub signature: &[u8]
+}
+
+Input : Copy {}
+
 view Parts {
     head: &[u8]
     tail: &[u8]
@@ -12,24 +19,45 @@ view Parts {
 
 Parts : Copy {}
 
-fn compact(parts: Parts) -> [u8; 64] {
-    let state = hash.Hash.start()
-    state.update(parts.head)
-    state.update(parts.tail)
-    const bytes = state.finish()
-    let result: [u8; 64] = [0; 64]
-    for index in 0..hash.size {
-        result[index] = bytes[index]
+Parts : Self {
+    fn compact(self: &Self) -> [u8; 64] {
+        let state = hash.Hash.start()
+        state.update(self.head)
+        state.update(self.tail)
+        const bytes = state.finish()
+        let result: [u8; 64] = [0; 64]
+        for index in 0..hash.size {
+            result[index] = bytes[index]
+        }
+        result
     }
-    result
-}
-
-fn checksum(parts: Parts, size: usize) -> [u8; 64] {
-    early size == hash.size => compact(parts)
-    let state = digest.Digest.start()
-    state.update(parts.head)
-    state.update(parts.tail)
-    state.finish()
+    fn checksum(self: &Self, size: usize) -> [u8; 64] {
+        early size == hash.size => self.compact()
+        let state = digest.Digest.start()
+        state.update(self.head)
+        state.update(self.tail)
+        state.finish()
+    }
+    fn verify(self: &Self, key: modulus.Key, size: usize) -> bool {
+        let encoded: [u8; 512] = [0; 512]
+        const bits = modulus.recover(key, self.tail, &var encoded)
+        early bits == 0 => false
+        const used = bits - 1
+        const length = (used + 7) / 8
+        const offset = self.tail.len() - length
+        early offset != 0 && encoded[0] != 0 => false
+        decode(&var encoded[offset..self.tail.len()], self.head, used, size)
+    }
+    fn check(self: &Self, key: &modulus.Prepared, size: usize) -> bool {
+        let encoded: [u8; 512] = [0; 512]
+        const bits = key.recover(self.tail, &var encoded)
+        early bits == 0 => false
+        const used = bits - 1
+        const length = (used + 7) / 8
+        const offset = self.tail.len() - length
+        early offset != 0 && encoded[0] != 0 => false
+        decode(&var encoded[offset..self.tail.len()], self.head, used, size)
+    }
 }
 
 fn expand(seed: &[u8], target: &var [u8]) {
@@ -40,7 +68,7 @@ fn expand(seed: &[u8], target: &var [u8]) {
         for index in 0..counter {
             bytes[counter - 1 - index] = (block >> (8 * index)).as<u8>()
         }
-        const stream = checksum(Parts { head: seed, tail: &bytes }, size)
+        const stream = Parts { head: seed, tail: &bytes }.checksum(size)
         for index in 0..size {
             const offset = block * size + index
             early offset >= target.len() => break
@@ -57,7 +85,7 @@ fn finish(data: &[u8], parts: Parts) -> bool {
         mismatch = mismatch | data[index]
     }
     const empty = &parts.head[..0]
-    const hashed = checksum(Parts { head: parts.head, tail: empty }, size)
+    const hashed = Parts { head: parts.head, tail: empty }.checksum(size)
     let input: [u8; 136] = [0; 136]
     for index in 0..size {
         input[zeros + index] = hashed[index]
@@ -65,7 +93,7 @@ fn finish(data: &[u8], parts: Parts) -> bool {
     for index in 0..size {
         input[zeros + size + index] = data[separator + 1 + index]
     }
-    const actual = checksum(Parts { head: &input[..zeros + 2 * size], tail: empty }, size)
+    const actual = Parts { head: &input[..zeros + 2 * size], tail: empty }.checksum(size)
     mask.equal(&actual[..size], parts.tail) && (mismatch == 0)
 }
 
@@ -84,21 +112,18 @@ fn decode(encoded: &var [u8], message: &[u8], bits: usize, size: usize) -> bool 
     finish(&encoded[..boundary], Parts { head: message, tail: &seed[..size] })
 }
 
-fn verify(parts: Parts, key: modulus.Key, size: usize) -> bool {
-    let encoded: [u8; 512] = [0; 512]
-    const bits = modulus.recover(key, parts.tail, &var encoded)
-    early bits == 0 => false
-    const used = bits - 1
-    const length = (used + 7) / 8
-    const offset = parts.tail.len() - length
-    early offset != 0 && encoded[0] != 0 => false
-    decode(&var encoded[offset..parts.tail.len()], parts.head, used, size)
-}
-
 pub fn short(message: &[u8], signature: &[u8], key: modulus.Key) -> bool {
-    verify(Parts { head: message, tail: signature }, key, hash.size)
+    Parts { head: message, tail: signature }.verify(key, hash.size)
 }
 
 pub fn long(message: &[u8], signature: &[u8], key: modulus.Key) -> bool {
-    verify(Parts { head: message, tail: signature }, key, digest.size)
+    Parts { head: message, tail: signature }.verify(key, digest.size)
+}
+
+pub fn narrow(input: Input, key: &modulus.Prepared) -> bool {
+    Parts { head: input.message, tail: input.signature }.check(key, hash.size)
+}
+
+pub fn wide(input: Input, key: &modulus.Prepared) -> bool {
+    Parts { head: input.message, tail: input.signature }.check(key, digest.size)
 }
